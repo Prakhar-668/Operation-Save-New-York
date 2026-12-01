@@ -1,0 +1,276 @@
+const {
+  ROLES,
+  INCIDENT_CATEGORIES,
+  INCIDENT_SEVERITIES,
+  INCIDENT_PRIORITIES,
+  INCIDENT_STATUS_VALUES,
+  NYC_BOROUGHS,
+  TEAM_TYPES,
+  TEAM_STATUS_VALUES,
+  ASSIGNMENT_STATUS_VALUES,
+} = require('./constants');
+const { isValidEmail, isValidObjectId, isNonEmptyString } = require('./validators');
+
+const validateLocalLogin = (req) => {
+  const errors = [];
+  if (!isValidEmail(req.body.email)) {
+    errors.push('A valid email address is required');
+  }
+  if (typeof req.body.password !== 'string' || req.body.password.length === 0) {
+    errors.push('Password is required');
+  }
+  return errors;
+};
+
+const validateCreateUser = (req) => {
+  const errors = [];
+  const { name, email, password, role, team } = req.body;
+
+  if (!isNonEmptyString(name, { min: 2, max: 100 })) {
+    errors.push('Name is required and must be between 2 and 100 characters');
+  }
+  if (!isValidEmail(email)) {
+    errors.push('A valid email address is required');
+  }
+  if (typeof password !== 'string' || password.length < 8) {
+    errors.push('Password is required and must be at least 8 characters long');
+  }
+  if (![ROLES.COORDINATOR, ROLES.RESPONDER].includes(role)) {
+    errors.push('Role must be either Coordinator or Responder');
+  }
+  if (team !== undefined && team !== null && team !== '' && !isValidObjectId(team)) {
+    errors.push('Team must be a valid ObjectId');
+  }
+  return errors;
+};
+
+const validateUpdateUser = (req) => {
+  const errors = [];
+  const { name, role, team, isActive } = req.body;
+
+  if (name !== undefined && !isNonEmptyString(name, { min: 2, max: 100 })) {
+    errors.push('Name must be between 2 and 100 characters');
+  }
+  if (role !== undefined && !Object.values(ROLES).includes(role)) {
+    errors.push(`Role must be one of: ${Object.values(ROLES).join(', ')}`);
+  }
+  if (team !== undefined && team !== null && team !== '' && !isValidObjectId(team)) {
+    errors.push('Team must be a valid ObjectId');
+  }
+  if (isActive !== undefined && typeof isActive !== 'boolean') {
+    errors.push('isActive must be a boolean');
+  }
+  return errors;
+};
+
+const validateChangePassword = (req) => {
+  const errors = [];
+  const { currentPassword, newPassword } = req.body;
+  if (typeof currentPassword !== 'string' || currentPassword.length === 0) {
+    errors.push('currentPassword is required');
+  }
+  if (typeof newPassword !== 'string' || newPassword.length < 8) {
+    errors.push('newPassword must be at least 8 characters long');
+  }
+  return errors;
+};
+
+const validateLocationFields = (location, { requireAddress }) => {
+  const errors = [];
+  if (!location || typeof location !== 'object') {
+    if (requireAddress) errors.push('Location object with address is required');
+    return errors;
+  }
+
+  if (requireAddress || location.address !== undefined) {
+    if (!isNonEmptyString(location.address, { min: 3, max: 300 })) {
+      errors.push('Location address must be between 3 and 300 characters');
+    }
+  }
+
+  if (location.borough !== undefined && !NYC_BOROUGHS.includes(location.borough)) {
+    errors.push(`Borough must be one of: ${NYC_BOROUGHS.join(', ')}`);
+  }
+
+  if (location.coordinates !== undefined) {
+    if (typeof location.coordinates !== 'object' || location.coordinates === null) {
+      errors.push('Location coordinates must be an object');
+    } else {
+      const { lat, lng } = location.coordinates;
+      if (lat !== undefined && (typeof lat !== 'number' || Number.isNaN(lat) || lat < -90 || lat > 90)) {
+        errors.push('Latitude must be a number between -90 and 90');
+      }
+      if (lng !== undefined && (typeof lng !== 'number' || Number.isNaN(lng) || lng < -180 || lng > 180)) {
+        errors.push('Longitude must be a number between -180 and 180');
+      }
+    }
+  }
+
+  return errors;
+};
+
+const validateCreateIncident = (req) => {
+  const errors = [];
+  const { title, description, category, severity, location } = req.body;
+
+  if (!isNonEmptyString(title, { min: 5, max: 150 })) {
+    errors.push('Title is required and must be between 5 and 150 characters');
+  }
+  if (!isNonEmptyString(description, { min: 10, max: 2000 })) {
+    errors.push('Description is required and must be between 10 and 2000 characters');
+  }
+  if (!INCIDENT_CATEGORIES.includes(category)) {
+    errors.push(`Category must be one of: ${INCIDENT_CATEGORIES.join(', ')}`);
+  }
+  if (severity !== undefined && !INCIDENT_SEVERITIES.includes(severity)) {
+    errors.push(`Severity must be one of: ${INCIDENT_SEVERITIES.join(', ')}`);
+  }
+  errors.push(...validateLocationFields(location, { requireAddress: true }));
+  return errors;
+};
+
+const validateUpdateIncident = (req) => {
+  const errors = [];
+  const { title, description, category, severity, location } = req.body;
+
+  if (title !== undefined && !isNonEmptyString(title, { min: 5, max: 150 })) {
+    errors.push('Title must be between 5 and 150 characters');
+  }
+  if (description !== undefined && !isNonEmptyString(description, { min: 10, max: 2000 })) {
+    errors.push('Description must be between 10 and 2000 characters');
+  }
+  if (category !== undefined && !INCIDENT_CATEGORIES.includes(category)) {
+    errors.push(`Category must be one of: ${INCIDENT_CATEGORIES.join(', ')}`);
+  }
+  if (severity !== undefined && !INCIDENT_SEVERITIES.includes(severity)) {
+    errors.push(`Severity must be one of: ${INCIDENT_SEVERITIES.join(', ')}`);
+  }
+  if (location !== undefined) {
+    errors.push(...validateLocationFields(location, { requireAddress: false }));
+  }
+  return errors;
+};
+
+const validateReviewIncident = (req) => {
+  const errors = [];
+  if (req.body.notes !== undefined && typeof req.body.notes !== 'string') {
+    errors.push('Review notes must be a string');
+  }
+  return errors;
+};
+
+const validatePrioritiseIncident = (req) => {
+  const errors = [];
+  const { priority, severity } = req.body;
+  if (!INCIDENT_PRIORITIES.includes(priority)) {
+    errors.push(`Priority is required and must be one of: ${INCIDENT_PRIORITIES.join(', ')}`);
+  }
+  if (severity !== undefined && !INCIDENT_SEVERITIES.includes(severity)) {
+    errors.push(`Severity must be one of: ${INCIDENT_SEVERITIES.join(', ')}`);
+  }
+  return errors;
+};
+
+const validateDispatchIncident = (req) => {
+  const errors = [];
+  if (!isValidObjectId(req.body.teamId)) {
+    errors.push('A valid teamId is required');
+  }
+  return errors;
+};
+
+const validateIncidentStatusUpdate = (req) => {
+  const errors = [];
+  if (!INCIDENT_STATUS_VALUES.includes(req.body.status)) {
+    errors.push(`Status must be one of: ${INCIDENT_STATUS_VALUES.join(', ')}`);
+  }
+  return errors;
+};
+
+const validateCreateTeam = (req) => {
+  const errors = [];
+  const { name, teamType, members, status } = req.body;
+
+  if (!isNonEmptyString(name, { min: 2, max: 100 })) {
+    errors.push('Team name is required and must be between 2 and 100 characters');
+  }
+  if (!TEAM_TYPES.includes(teamType)) {
+    errors.push(`Team type must be one of: ${TEAM_TYPES.join(', ')}`);
+  }
+  if (status !== undefined && !TEAM_STATUS_VALUES.includes(status)) {
+    errors.push(`Team status must be one of: ${TEAM_STATUS_VALUES.join(', ')}`);
+  }
+  if (members !== undefined) {
+    if (!Array.isArray(members) || members.some((id) => !isValidObjectId(id))) {
+      errors.push('Members must be an array of valid user ObjectIds');
+    }
+  }
+  return errors;
+};
+
+const validateUpdateTeam = (req) => {
+  const errors = [];
+  const { name, teamType, members, isActive } = req.body;
+
+  if (name !== undefined && !isNonEmptyString(name, { min: 2, max: 100 })) {
+    errors.push('Team name must be between 2 and 100 characters');
+  }
+  if (teamType !== undefined && !TEAM_TYPES.includes(teamType)) {
+    errors.push(`Team type must be one of: ${TEAM_TYPES.join(', ')}`);
+  }
+  if (members !== undefined) {
+    if (!Array.isArray(members) || members.some((id) => !isValidObjectId(id))) {
+      errors.push('Members must be an array of valid user ObjectIds');
+    }
+  }
+  if (isActive !== undefined && typeof isActive !== 'boolean') {
+    errors.push('isActive must be a boolean');
+  }
+  return errors;
+};
+
+const validateUpdateTeamStatus = (req) => {
+  const errors = [];
+  if (!TEAM_STATUS_VALUES.includes(req.body.status)) {
+    errors.push(`Status must be one of: ${TEAM_STATUS_VALUES.join(', ')}`);
+  }
+  return errors;
+};
+
+const validateCreateAssignment = (req) => {
+  const errors = [];
+  if (!isValidObjectId(req.body.incidentId)) {
+    errors.push('A valid incidentId is required');
+  }
+  if (!isValidObjectId(req.body.teamId)) {
+    errors.push('A valid teamId is required');
+  }
+  return errors;
+};
+
+const validateUpdateAssignmentStatus = (req) => {
+  const errors = [];
+  if (!ASSIGNMENT_STATUS_VALUES.includes(req.body.status)) {
+    errors.push(`Status must be one of: ${ASSIGNMENT_STATUS_VALUES.join(', ')}`);
+  }
+  return errors;
+};
+
+module.exports = {
+  validateLocalLogin,
+  validateCreateUser,
+  validateUpdateUser,
+  validateChangePassword,
+  validateCreateIncident,
+  validateUpdateIncident,
+  validateReviewIncident,
+  validatePrioritiseIncident,
+  validateDispatchIncident,
+  validateIncidentStatusUpdate,
+  validateCreateTeam,
+  validateUpdateTeam,
+  validateUpdateTeamStatus,
+  validateCreateAssignment,
+  validateUpdateAssignmentStatus,
+};
+
