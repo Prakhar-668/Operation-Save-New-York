@@ -66,10 +66,9 @@ const createIncident = asyncHandler(async (req, res) => {
     ],
   });
 
-  const populatedIncident = await Incident.findById(incident._id).populate(
-    'reporter',
-    'name email'
-  );
+  const populatedIncident = await Incident.findById(incident._id)
+    .populate('reporter', 'name email')
+    .populate('progressUpdates.updatedBy', 'name role');
 
   return sendSuccess(res, {
     statusCode: 201,
@@ -133,6 +132,7 @@ const getIncidents = asyncHandler(async (req, res) => {
       .populate('reporter', 'name email')
       .populate('assignedTeam', 'name teamType status')
       .populate('verification.verifiedBy', 'name email')
+      .populate('progressUpdates.updatedBy', 'name role')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit),
@@ -249,7 +249,8 @@ const updateIncident = asyncHandler(async (req, res) => {
   const updatedIncident = await Incident.findById(incident._id)
     .populate('reporter', 'name email')
     .populate('assignedTeam', 'name teamType status')
-    .populate('verification.verifiedBy', 'name email');
+    .populate('verification.verifiedBy', 'name email')
+    .populate('progressUpdates.updatedBy', 'name role');
 
   return sendSuccess(res, {
     message: 'Incident updated successfully',
@@ -335,7 +336,9 @@ const reviewIncident = asyncHandler(async (req, res) => {
 
   const updatedIncident = await Incident.findById(incident._id)
     .populate('reporter', 'name email')
-    .populate('verification.verifiedBy', 'name email');
+    .populate('assignedTeam', 'name teamType status')
+    .populate('verification.verifiedBy', 'name email')
+    .populate('progressUpdates.updatedBy', 'name role');
 
   return sendSuccess(res, {
     message: 'Incident reviewed and verified successfully',
@@ -377,7 +380,9 @@ const prioritiseIncident = asyncHandler(async (req, res) => {
 
   const updatedIncident = await Incident.findById(incident._id)
     .populate('reporter', 'name email')
-    .populate('verification.verifiedBy', 'name email');
+    .populate('assignedTeam', 'name teamType status')
+    .populate('verification.verifiedBy', 'name email')
+    .populate('progressUpdates.updatedBy', 'name role');
 
   return sendSuccess(res, {
     message: 'Incident prioritised successfully',

@@ -92,6 +92,10 @@ const validateLocationFields = (location, { requireAddress }) => {
     errors.push(`Borough must be one of: ${NYC_BOROUGHS.join(', ')}`);
   }
 
+  if (location.landmark !== undefined && typeof location.landmark !== 'string') {
+    errors.push('Location landmark must be a string');
+  }
+
   if (location.coordinates !== undefined) {
     if (typeof location.coordinates !== 'object' || location.coordinates === null) {
       errors.push('Location coordinates must be an object');
@@ -147,6 +151,9 @@ const validateUpdateIncident = (req) => {
   }
   if (location !== undefined) {
     errors.push(...validateLocationFields(location, { requireAddress: false }));
+  }
+  if (req.body.verificationNotes !== undefined && typeof req.body.verificationNotes !== 'string') {
+    errors.push('Verification notes must be a string');
   }
   return errors;
 };

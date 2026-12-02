@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const passport = require('passport');
@@ -52,6 +54,15 @@ const createApp = (env) => {
 
   // API routes
   app.use('/api', createApiRouter(env));
+
+  // Serve merged frontend static assets and SPA callback routes
+  const frontEndDir = path.resolve(__dirname, '..', 'front_end');
+  if (fs.existsSync(frontEndDir)) {
+    app.use(express.static(frontEndDir));
+    app.get(/^(?!\/api(?:\/|$)).*/, (_req, res) => {
+      res.sendFile(path.join(frontEndDir, 'index.html'));
+    });
+  }
 
   // 404 & centralized error handling
   app.use(notFoundHandler);

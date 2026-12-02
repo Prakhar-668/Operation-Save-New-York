@@ -173,12 +173,23 @@ describe('Operation: Save New York Backend Integration Tests', () => {
     return `osny.sid=${encodeURIComponent(`s:${sid}.${signature}`)}`;
   };
 
-  it('responds to health check and returns 404 for unknown routes', async () => {
+  it('responds to health check, serves merged frontend, and returns 404 for unknown API routes', async () => {
     const client = new TestClient(baseUrl);
     const health = await client.request('/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.body.success, true);
     assert.equal(health.body.data.status, 'ok');
+
+    const rootPage = await client.request('/');
+    assert.equal(rootPage.status, 200);
+    assert.ok(rootPage.text.includes('OPERATION SAVE: NEW YORK'));
+
+    const dashboardPage = await client.request('/dashboard');
+    assert.equal(dashboardPage.status, 200);
+    assert.ok(dashboardPage.text.includes('/script_opsny.js'));
+
+    const staticAsset = await client.request('/script_opsny.js');
+    assert.equal(staticAsset.status, 200);
 
     const missing = await client.request('/api/nonexistent-endpoint');
     assert.equal(missing.status, 404);
@@ -613,6 +624,39 @@ describe('Operation: Save New York Backend Integration Tests', () => {
     const inc2Check = await coordClient.request(`/api/incidents/${inc2Id}`);
     assert.equal(inc2Check.body.data.incident.status, INCIDENT_STATUS.PRIORITISED);
     assert.equal(inc2Check.body.data.incident.assignedTeam, null);
+
+    // Re-dispatch Medic 7 and verify Responder assignment status transitions persist notes
+    const medic7Team = teamsList.body.data.teams.find((t) => t.name === 'Medic 7');
+    assert.ok(medic7Team);
+    const assign2Res = await coordClient.request('/api/assignments', {
+      method: 'POST',
+      body: { incidentId: inc2Id, teamId: medic7Team._id, notes: 'Original dispatch note' },
+    });
+    assert.equal(assign2Res.status, 201);
+    const assignment2Id = assign2Res.body.data.assignment._id;
+
+    const betaClient = new TestClient(baseUrl);
+    await betaClient.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'beta@osny.gov', password: TEST_PASSWORD },
+    });
+
+    const activateAssign = await betaClient.request(`/api/assignments/${assignment2Id}/status`, {
+      method: 'PATCH',
+      body: { status: ASSIGNMENT_STATUS.ACTIVE, notes: 'Arrived at Atlantic Ave intersection' },
+    });
+    assert.equal(activateAssign.status, 200);
+    assert.equal(activateAssign.body.data.assignment.status, ASSIGNMENT_STATUS.ACTIVE);
+    assert.equal(activateAssign.body.data.assignment.notes, 'Arrived at Atlantic Ave intersection');
+
+    // Empty notes on Completed preserves existing assignment notes rather than erasing them
+    const completeAssign = await betaClient.request(`/api/assignments/${assignment2Id}/status`, {
+      method: 'PATCH',
+      body: { status: ASSIGNMENT_STATUS.COMPLETED, notes: '' },
+    });
+    assert.equal(completeAssign.status, 200);
+    assert.equal(completeAssign.body.data.assignment.status, ASSIGNMENT_STATUS.COMPLETED);
+    assert.equal(completeAssign.body.data.assignment.notes, 'Arrived at Atlantic Ave intersection');
 
     // NoSQL operator injection in query params is sanitized and rejected with 400 (never executes $ne)
     const injectedQuery = await coordClient.request('/api/incidents?status[$ne]=Reported');

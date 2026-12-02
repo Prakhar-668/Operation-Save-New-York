@@ -128,6 +128,7 @@ const createAuthController = (env) => {
       data: {
         authenticated,
         user: authenticated ? req.user : null,
+        googleOAuthConfigured: env.IS_GOOGLE_OAUTH_CONFIGURED,
       },
     });
   };

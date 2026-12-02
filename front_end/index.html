@@ -3,34 +3,32 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Operation: Save New York — Emergency Incident & Response Platform</title>
+  <title>Operation: Save New York — Emergency Incident &amp; Response Platform</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="styles_opsny.css" />
+  <link rel="stylesheet" href="/styles_opsny.css" />
 </head>
 <body>
-  <!-- Severe Spot Real-Time Notification Flash Banner -->
+  <!-- Severe Incident Alert Banner (driven strictly by real Critical/Urgent unresolved incidents) -->
   <div id="severe-flash-banner" class="severe-flash-banner hidden" role="alert" aria-live="assertive">
     <div class="container severe-flash-inner">
       <div class="severe-flash-left">
         <span class="siren-dot" aria-hidden="true"></span>
-        <span class="severe-tag">SEVERE SPOT DETECTED</span>
-        <span id="severe-flash-text" class="severe-flash-text">
-          Critical incident flagged in Midtown Manhattan — immediate response required.
-        </span>
+        <span class="severe-tag">CRITICAL INCIDENT ALERT</span>
+        <span id="severe-flash-text" class="severe-flash-text"></span>
       </div>
       <div class="severe-flash-actions">
-        <button id="severe-track-btn" class="btn btn-xs btn-white">Track Live</button>
-        <button id="severe-dismiss-btn" class="btn-icon-close" aria-label="Dismiss alert">&times;</button>
+        <button id="severe-track-btn" type="button" class="btn btn-xs btn-white">Inspect Incident</button>
+        <button id="severe-dismiss-btn" type="button" class="btn-icon-close" aria-label="Dismiss alert">&times;</button>
       </div>
     </div>
   </div>
 
-  <!-- Floating Toast Stack for Live Socket.IO Notifications -->
+  <!-- Floating Toast Stack -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <!-- Top Navigation Header -->
@@ -58,61 +56,57 @@
       </nav>
 
       <div class="header-auth">
-        <div class="live-pill" title="Simulated Socket.IO real-time feed">
-          <span class="pulse-green"></span>
-          <span>LIVE FEED</span>
-        </div>
+        <button id="sync-now-btn" type="button" class="live-pill" title="Backend API status &amp; click to sync">
+          <span id="api-status-dot" class="pulse-green"></span>
+          <span id="api-status-label">CONNECTING...</span>
+        </button>
 
         <!-- Logged-Out Controls -->
         <div id="auth-logged-out" class="auth-buttons">
-          <div class="role-dropdown-wrap">
-            <button id="open-signin-btn" class="btn btn-ghost btn-sm">Sign In</button>
-          </div>
-          <button id="open-register-btn" class="btn btn-primary btn-sm">Register</button>
+          <button id="open-signin-btn" type="button" class="btn btn-primary btn-sm">Sign In</button>
         </div>
 
         <!-- Logged-In User Controls -->
         <div id="auth-logged-in" class="user-session hidden">
           <div class="user-badge">
-            <span id="user-role-pill" class="role-pill role-reporter">Reporter</span>
+            <span id="user-role-pill" class="role-pill"></span>
             <div class="user-meta">
-              <span id="user-display-name" class="user-name">Alex Mercer</span>
-              <span id="user-auth-method" class="user-strategy">Google OAuth 2.0</span>
+              <span id="user-display-name" class="user-name"></span>
+              <span id="user-auth-method" class="user-strategy"></span>
             </div>
           </div>
-          <button id="signout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
+          <button id="open-profile-btn" type="button" class="btn btn-ghost btn-sm">Profile</button>
+          <button id="signout-btn" type="button" class="btn btn-ghost btn-sm">Sign Out</button>
         </div>
 
-        <button id="mobile-menu-btn" class="mobile-menu-btn" aria-label="Toggle navigation" aria-expanded="false">
+        <button id="mobile-menu-btn" type="button" class="mobile-menu-btn" aria-label="Toggle navigation" aria-expanded="false">
           <span></span><span></span><span></span>
         </button>
       </div>
     </div>
 
-    <!-- Quick Role Access Strip (Upper-side Reporter / Coordinator / Responder options) -->
+    <!-- Quick Role Access Strip -->
     <div class="role-access-strip">
       <div class="container role-strip-inner">
-        <span class="strip-label">Quick Access Portals (Passport.js):</span>
+        <span class="strip-label">Role Portals (Passport.js):</span>
         <div class="strip-actions">
-          <button class="strip-role-btn" data-open-auth="signin" data-role="reporter">
+          <button type="button" class="strip-role-btn" data-open-auth="Reporter">
             <span class="dot dot-blue"></span> Reporter <small>(Google OAuth 2.0)</small>
           </button>
-          <button class="strip-role-btn" data-open-auth="signin" data-role="coordinator">
+          <button type="button" class="strip-role-btn" data-open-auth="Coordinator">
             <span class="dot dot-amber"></span> Coordinator <small>(Local Strategy)</small>
           </button>
-          <button class="strip-role-btn" data-open-auth="signin" data-role="responder">
+          <button type="button" class="strip-role-btn" data-open-auth="Responder">
             <span class="dot dot-green"></span> Responder <small>(Local Strategy)</small>
           </button>
         </div>
-        <button id="simulate-severe-btn" class="btn btn-danger-outline btn-xs">
-          ⚡ Trigger Severe Spot Flash
-        </button>
+        <span id="last-sync-label" class="mono-small">Awaiting session</span>
       </div>
     </div>
   </header>
 
   <main>
-    <!-- Hero Section with NYC Background Image, White Left Title, and USA Outline Map Marking NY -->
+    <!-- Hero Section -->
     <section id="home" class="hero-section">
       <div class="hero-bg" aria-hidden="true"></div>
       <div class="hero-overlay" aria-hidden="true"></div>
@@ -129,18 +123,18 @@
 
           <p class="hero-description">
             Unified emergency coordination connecting citizens, command coordinators, and field
-            responders. Report severe hotspots, dispatch available units, and track incident
-            resolution live like never before.
+            responders. Report emergencies, verify and prioritise hotspots, dispatch response teams,
+            and track incident resolution through every lifecycle stage.
           </p>
 
           <div class="hero-cta-row">
-            <button id="hero-report-btn" class="btn btn-danger btn-lg">
+            <button id="hero-report-btn" type="button" class="btn btn-danger btn-lg">
               <span>+ Report Emergency</span>
             </button>
             <a href="#tracker-section" class="btn btn-outline-white btn-lg">
               Track Live Response
             </a>
-            <button id="hero-auth-btn" class="btn btn-glass btn-lg" data-open-auth="register" data-role="reporter">
+            <button id="hero-auth-btn" type="button" class="btn btn-glass btn-lg">
               Reporter Google Sign-In
             </button>
           </div>
@@ -148,19 +142,19 @@
           <div class="hero-kpis">
             <div class="kpi-card">
               <span class="kpi-label">Active Incidents</span>
-              <span id="kpi-active" class="kpi-value">4</span>
+              <span id="kpi-active" class="kpi-value">--</span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-label">Severe Spots</span>
-              <span id="kpi-severe" class="kpi-value text-danger">2</span>
+              <span class="kpi-label">Critical / Urgent</span>
+              <span id="kpi-severe" class="kpi-value text-danger">--</span>
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Teams Available</span>
-              <span id="kpi-teams" class="kpi-value text-success">3 / 6</span>
+              <span id="kpi-teams" class="kpi-value text-success">--</span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-label">Avg Response ETA</span>
-              <span id="kpi-eta" class="kpi-value">5m 20s</span>
+              <span class="kpi-label">Resolved Total</span>
+              <span id="kpi-resolved" class="kpi-value">--</span>
             </div>
           </div>
         </div>
@@ -191,37 +185,30 @@
                   </pattern>
                 </defs>
 
-                <!-- Tactical Grid Backdrop -->
                 <rect width="800" height="500" fill="url(#tacticalGrid)" />
 
-                <!-- Continental United States Clean Outline -->
                 <path
                   class="usa-land-outline"
                   d="M 108 82 L 154 78 L 210 74 L 278 72 L 348 73 L 415 76 L 456 96 L 478 122 L 502 112 L 525 110 L 548 126 L 568 148 L 598 142 L 622 134 L 642 126 L 664 118 L 682 96 L 704 82 L 724 88 L 732 108 L 716 128 L 702 152 L 692 174 L 672 188 L 656 206 L 648 228 L 634 252 L 614 274 L 592 298 L 578 324 L 566 352 L 574 388 L 564 418 L 546 422 L 534 394 L 522 362 L 494 352 L 466 356 L 436 358 L 414 374 L 392 372 L 368 386 L 348 416 L 326 424 L 306 402 L 284 376 L 254 364 L 234 344 L 204 340 L 172 328 L 136 308 L 114 274 L 96 226 L 86 174 L 94 126 Z"
                 />
 
-                <!-- Subtle Interior Regional Grid / Reference Arcs -->
                 <path
                   class="usa-inner-lines"
                   d="M 210 74 L 204 340 M 348 73 L 348 416 M 478 122 L 494 352 M 102 185 L 672 188 M 136 274 L 592 298"
                 />
 
-                <!-- New York State Highlight Silhouette -->
                 <path
                   class="ny-state-highlight"
                   d="M 624 134 L 658 126 L 674 142 L 678 168 L 690 176 L 666 184 L 644 176 L 620 172 L 618 152 Z"
                 />
 
-                <!-- Radar Scan Rings Centered on NYC (674, 174) -->
                 <circle cx="674" cy="174" r="56" fill="url(#nyGlow)" />
                 <circle cx="674" cy="174" r="24" class="ny-pulse-ring ring-1" />
                 <circle cx="674" cy="174" r="42" class="ny-pulse-ring ring-2" />
 
-                <!-- Target Crosshair Lines to NYC -->
                 <line x1="674" y1="115" x2="674" y2="235" class="reticle-line" />
                 <line x1="614" y1="174" x2="734" y2="174" class="reticle-line" />
 
-                <!-- Callout Line & Label for New York -->
                 <polyline points="674,174 628,224 535,224" class="ny-callout-line" />
                 <g transform="translate(385, 204)">
                   <rect width="152" height="44" rx="8" class="ny-callout-box" />
@@ -229,7 +216,6 @@
                   <text x="12" y="34" class="ny-callout-coords">40.71° N, 74.00° W</text>
                 </g>
 
-                <!-- NYC Pin Marker -->
                 <circle cx="674" cy="174" r="7" class="ny-pin-core" />
                 <circle cx="674" cy="174" r="3" fill="#ffffff" />
               </svg>
@@ -241,12 +227,12 @@
                 <span class="val">5 Boroughs, NY</span>
               </div>
               <div class="ny-telemetry-item">
-                <span class="label">Telemetry</span>
-                <span class="val text-success">Socket.IO Active</span>
+                <span class="label">Backend API</span>
+                <span id="usa-api-status" class="val text-amber">Checking...</span>
               </div>
               <div class="ny-telemetry-item">
-                <span class="label">Severe Alerts</span>
-                <span id="usa-severe-count" class="val text-danger">2 Active</span>
+                <span class="label">Critical / Urgent</span>
+                <span id="usa-severe-count" class="val text-danger">--</span>
               </div>
             </div>
           </div>
@@ -254,7 +240,7 @@
       </div>
     </section>
 
-    <!-- Delivery-App Style Live Incident Tracking + Interactive NYC Map + Available Teams -->
+    <!-- Live Incident Tracking + Interactive NYC Map + Response Teams -->
     <section id="tracker-section" class="section tracker-section">
       <div class="container">
         <div class="section-header">
@@ -262,11 +248,54 @@
             <span class="section-kicker">LIVE DISPATCH &amp; RESOLUTION</span>
             <h2 class="section-title">Live Incident Tracker &amp; Response Fleet</h2>
           </div>
-          <div class="filter-pills" id="incident-filters" role="tablist" aria-label="Filter incidents">
-            <button class="filter-pill active" data-filter="all">All Incidents</button>
-            <button class="filter-pill" data-filter="critical">Critical / Severe</button>
-            <button class="filter-pill" data-filter="active">In Progress</button>
-            <button class="filter-pill" data-filter="resolved">Resolved</button>
+
+          <div class="tracker-filters-wrap">
+            <div class="filter-pills" id="incident-status-filters" role="tablist" aria-label="Filter incidents by status">
+              <button type="button" class="filter-pill active" data-status-filter="">All</button>
+              <button type="button" class="filter-pill" data-status-filter="Reported">Reported</button>
+              <button type="button" class="filter-pill" data-status-filter="Reviewed">Reviewed</button>
+              <button type="button" class="filter-pill" data-status-filter="Prioritised">Prioritised</button>
+              <button type="button" class="filter-pill" data-status-filter="Dispatched">Dispatched</button>
+              <button type="button" class="filter-pill" data-status-filter="In Progress">In Progress</button>
+              <button type="button" class="filter-pill" data-status-filter="Resolved">Resolved</button>
+            </div>
+
+            <div class="filter-selects">
+              <select id="filter-category" class="inline-select" aria-label="Filter by category">
+                <option value="">All Categories</option>
+                <option value="Fire">Fire</option>
+                <option value="Medical">Medical</option>
+                <option value="Crime">Crime</option>
+                <option value="Traffic">Traffic</option>
+                <option value="Natural Disaster">Natural Disaster</option>
+                <option value="Infrastructure">Infrastructure</option>
+                <option value="Hazmat">Hazmat</option>
+                <option value="Other">Other</option>
+              </select>
+              <select id="filter-severity" class="inline-select" aria-label="Filter by severity">
+                <option value="">All Severities</option>
+                <option value="Critical">Critical</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
+              <select id="filter-priority" class="inline-select" aria-label="Filter by priority">
+                <option value="">All Priorities</option>
+                <option value="Urgent">Urgent</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
+              <select id="filter-borough" class="inline-select" aria-label="Filter by borough">
+                <option value="">All Boroughs</option>
+                <option value="Manhattan">Manhattan</option>
+                <option value="Brooklyn">Brooklyn</option>
+                <option value="Queens">Queens</option>
+                <option value="Bronx">Bronx</option>
+                <option value="Staten Island">Staten Island</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -274,99 +303,104 @@
           <!-- Column 1: Live Incident Feed List -->
           <aside class="panel incident-queue-panel">
             <div class="panel-header">
-              <h3>Reported Incidents</h3>
-              <span id="incident-count-badge" class="count-badge">5</span>
+              <h3>Incidents Feed</h3>
+              <span id="incident-count-badge" class="count-badge">0</span>
             </div>
-            <div id="incident-list" class="incident-list">
-              <!-- Populated by script.js -->
+            <div id="incident-list" class="incident-list"></div>
+            <div id="incidents-pagination" class="pagination-bar hidden">
+              <button type="button" id="inc-prev-page" class="btn btn-ghost btn-xs">Prev</button>
+              <span id="inc-page-info" class="mono-small">Page 1 of 1</span>
+              <button type="button" id="inc-next-page" class="btn btn-ghost btn-xs">Next</button>
             </div>
           </aside>
 
-          <!-- Column 2: Delivery-App Style Live Tracker + Interactive NYC Sector Map -->
+          <!-- Column 2: 6-Stage Lifecycle Tracker + Interactive NYC Sector Map -->
           <div class="panel live-tracker-panel">
-            <!-- Selected Incident Banner -->
             <div class="tracker-top">
               <div class="tracker-title-group">
                 <div class="tracker-id-row">
-                  <span id="track-id" class="mono-id">#OSNY-4092</span>
-                  <span id="track-priority-badge" class="priority-badge priority-critical">CRITICAL</span>
-                  <span id="track-category-badge" class="category-badge">Structural Fire</span>
+                  <span id="track-id" class="mono-id">--</span>
+                  <span id="track-severity-badge" class="priority-badge priority-low">SEVERITY: --</span>
+                  <span id="track-priority-badge" class="priority-badge priority-unassigned">PRIORITY: --</span>
+                  <span id="track-category-badge" class="category-badge">--</span>
                 </div>
-                <h3 id="track-title" class="tracker-incident-title">
-                  Substation Transformer Fire — 8th Ave &amp; W 34th St
-                </h3>
+                <h3 id="track-title" class="tracker-incident-title">No Incident Selected</h3>
                 <p id="track-location" class="tracker-location">
-                  Midtown West, Manhattan • Reported by Citizen (Google OAuth) • 4 mins ago
+                  Sign in and select an incident from the feed to inspect live status and timeline.
                 </p>
+                <p id="track-description" class="tracker-description"></p>
               </div>
 
               <div class="eta-callout-box">
-                <span class="eta-label" id="eta-status-label">ESTIMATED ARRIVAL</span>
-                <span class="eta-timer" id="track-eta">3 min</span>
-                <span class="eta-sub" id="track-distance">0.7 mi away</span>
+                <span class="eta-label" id="eta-status-label">LIFECYCLE STATUS</span>
+                <span class="eta-timer" id="track-status-value">--</span>
+                <span class="eta-sub" id="track-time-sub">Awaiting selection</span>
               </div>
             </div>
 
-            <!-- Delivery-Style 5-Stage Progress Stepper -->
+            <!-- 6-Stage Progress Stepper matching Backend Lifecycle -->
             <div class="delivery-stepper-card">
               <div class="stepper-progress-bar">
-                <div id="stepper-fill" class="stepper-fill" style="width: 55%;"></div>
+                <div id="stepper-fill" class="stepper-fill" style="width: 0%;"></div>
               </div>
-              <div class="stepper-stages" id="stepper-stages">
-                <div class="stage-item done" data-step="0">
+              <div class="stepper-stages stepper-6" id="stepper-stages">
+                <div class="stage-item" data-step="0">
                   <div class="stage-dot">1</div>
                   <span class="stage-name">Reported</span>
                   <span class="stage-actor">Reporter</span>
                 </div>
-                <div class="stage-item done" data-step="1">
+                <div class="stage-item" data-step="1">
                   <div class="stage-dot">2</div>
-                  <span class="stage-name">Prioritized</span>
+                  <span class="stage-name">Reviewed</span>
                   <span class="stage-actor">Coordinator</span>
                 </div>
-                <div class="stage-item active" data-step="2">
+                <div class="stage-item" data-step="2">
                   <div class="stage-dot">3</div>
-                  <span class="stage-name">Dispatched</span>
-                  <span class="stage-actor">En Route</span>
+                  <span class="stage-name">Prioritised</span>
+                  <span class="stage-actor">Coordinator</span>
                 </div>
                 <div class="stage-item" data-step="3">
                   <div class="stage-dot">4</div>
-                  <span class="stage-name">On Scene</span>
-                  <span class="stage-actor">Responder</span>
+                  <span class="stage-name">Dispatched</span>
+                  <span class="stage-actor">Team Assigned</span>
                 </div>
                 <div class="stage-item" data-step="4">
                   <div class="stage-dot">5</div>
+                  <span class="stage-name">In Progress</span>
+                  <span class="stage-actor">Responder</span>
+                </div>
+                <div class="stage-item" data-step="5">
+                  <div class="stage-dot">6</div>
                   <span class="stage-name">Resolved</span>
-                  <span class="stage-actor">Verified</span>
+                  <span class="stage-actor">Closed</span>
                 </div>
               </div>
             </div>
 
-            <!-- Assigned Team Card (Driver/Courier equivalent in delivery apps) -->
+            <!-- Verification & Assigned Team Summary -->
             <div class="assigned-unit-bar">
               <div class="unit-avatar" aria-hidden="true">🚒</div>
               <div class="unit-details">
                 <div class="unit-top-line">
-                  <strong id="track-unit-name">Rescue Unit Alpha-4</strong>
-                  <span id="track-unit-status" class="unit-status-chip status-enroute">En Route</span>
+                  <strong id="track-unit-name">No Team Assigned</strong>
+                  <span id="track-unit-status" class="unit-status-chip status-unassigned">--</span>
                 </div>
                 <p id="track-unit-meta" class="unit-meta">
-                  Lead: Capt. Elena Vance • Fire &amp; HazMat • Live GPS telemetry active
+                  Verification &amp; dispatch telemetry will appear here once an incident is selected.
                 </p>
               </div>
-              <div class="unit-quick-actions" id="tracker-role-actions">
-                <!-- Dynamic actions injected based on role / status -->
-              </div>
+              <div class="unit-quick-actions" id="tracker-role-actions"></div>
             </div>
 
-            <!-- Interactive NYC Sector Map + Live Route Vector -->
+            <!-- Interactive NYC Sector Map -->
             <div class="nyc-map-container">
               <div class="nyc-map-toolbar">
                 <span class="map-title">NYC Tactical Incident &amp; Unit Map</span>
                 <div class="map-legend">
-                  <span><i class="leg-dot leg-critical"></i> Severe Spot</span>
+                  <span><i class="leg-dot leg-critical"></i> Critical / Urgent</span>
                   <span><i class="leg-dot leg-active"></i> Active Incident</span>
                   <span><i class="leg-dot leg-unit"></i> Available Team</span>
-                  <span><i class="leg-dot leg-route"></i> Dispatch Route</span>
+                  <span><i class="leg-dot leg-route"></i> Active Assignment</span>
                 </div>
               </div>
 
@@ -380,32 +414,24 @@
                   <rect width="680" height="380" fill="#070d19" />
                   <rect width="680" height="380" fill="url(#nycGrid)" />
 
-                  <!-- Hudson & East River Stylized Waterways -->
                   <path d="M 180 0 C 185 110, 175 190, 195 270 L 145 360" fill="none" stroke="#0f2942" stroke-width="26" stroke-linecap="round" />
                   <path d="M 275 40 C 285 130, 265 200, 235 265" fill="none" stroke="#0f2942" stroke-width="16" stroke-linecap="round" />
 
-                  <!-- Stylized NYC Boroughs -->
-                  <!-- Bronx -->
                   <path class="borough-shape" d="M 295 24 L 445 20 L 470 96 L 340 112 L 295 82 Z" />
-                  <text x="372" y="68" class="borough-label">THE BRONX</text>
+                  <text x="372" y="68" class="borough-label">BRONX</text>
 
-                  <!-- Manhattan -->
                   <path class="borough-shape" d="M 225 65 L 270 55 L 268 188 L 222 252 L 200 245 L 210 140 Z" />
                   <text x="234" y="165" class="borough-label" transform="rotate(-76 234 165)">MANHATTAN</text>
 
-                  <!-- Queens -->
                   <path class="borough-shape" d="M 295 132 L 545 104 L 595 225 L 440 278 L 325 225 Z" />
                   <text x="455" y="185" class="borough-label">QUEENS</text>
 
-                  <!-- Brooklyn -->
                   <path class="borough-shape" d="M 245 220 L 350 232 L 420 285 L 360 356 L 228 338 L 218 268 Z" />
                   <text x="308" y="298" class="borough-label">BROOKLYN</text>
 
-                  <!-- Staten Island -->
                   <path class="borough-shape" d="M 55 258 L 152 246 L 166 322 L 84 360 L 42 320 Z" />
                   <text x="104" y="308" class="borough-label">STATEN ISLAND</text>
 
-                  <!-- Dynamic SVG Layer for Route, Incidents, and Teams -->
                   <g id="nyc-route-layer"></g>
                   <g id="nyc-units-layer"></g>
                   <g id="nyc-incidents-layer"></g>
@@ -416,33 +442,31 @@
             <!-- Live Timeline Feed -->
             <div class="timeline-card">
               <div class="timeline-header">
-                <h4>Live Incident Timeline</h4>
-                <span class="mono-small">Real-time state updates</span>
+                <h4>Incident Progress &amp; Verification Timeline</h4>
+                <span class="mono-small">Synchronized with MongoDB</span>
               </div>
               <ul id="track-timeline" class="timeline-list">
-                <!-- Populated by script.js -->
+                <li class="muted-text">No progress updates yet.</li>
               </ul>
             </div>
           </div>
 
-          <!-- Column 3: Available Response Teams Tracker -->
+          <!-- Column 3: Response Teams Sidebar -->
           <aside id="teams-panel" class="panel teams-panel">
             <div class="panel-header">
               <h3>Response Teams</h3>
-              <span id="teams-available-badge" class="count-badge badge-green">3 Free</span>
+              <span id="teams-available-badge" class="count-badge badge-green">0 Free</span>
             </div>
             <p class="panel-subtitle">
-              Live unit availability, current borough sector, and dispatch assignment.
+              Live response team status, members, radio channel, and active incident assignments.
             </p>
-            <div id="teams-list" class="teams-list">
-              <!-- Populated by script.js -->
-            </div>
+            <div id="teams-list" class="teams-list"></div>
           </aside>
         </div>
       </div>
     </section>
 
-    <!-- Role-Based Interactive Workspace (Reporter / Coordinator / Responder) -->
+    <!-- Role-Based Interactive Workspace -->
     <section id="role-workspace" class="section workspace-section">
       <div class="container">
         <div class="section-header">
@@ -451,46 +475,52 @@
             <h2 class="section-title">Interactive Command &amp; Reporting Desk</h2>
           </div>
 
-          <!-- Role Preview / Switcher Tabs -->
           <div class="role-tabs" role="tablist" aria-label="Switch role workspace">
-            <button class="role-tab active" data-workspace-role="reporter">
+            <button type="button" class="role-tab active" data-workspace-role="Reporter">
               Reporter Desk
             </button>
-            <button class="role-tab" data-workspace-role="coordinator">
+            <button type="button" class="role-tab" data-workspace-role="Coordinator">
               Coordinator Desk
             </button>
-            <button class="role-tab" data-workspace-role="responder">
+            <button type="button" class="role-tab" data-workspace-role="Responder">
               Responder Desk
+            </button>
+            <button type="button" class="role-tab hidden" id="tab-profile-desk" data-workspace-role="Profile">
+              My Profile &amp; Security
             </button>
           </div>
         </div>
 
         <div id="workspace-auth-notice" class="workspace-notice">
           <span id="workspace-notice-text">
-            Previewing <strong>Reporter</strong> view. Sign in with Passport.js (upper right) to persist role actions.
+            Sign in with Passport.js to submit reports, manage incidents, dispatch teams, or update response status.
           </span>
-          <button id="workspace-signin-cta" class="btn btn-primary btn-xs" data-open-auth="signin" data-role="reporter">
+          <button id="workspace-signin-cta" type="button" class="btn btn-primary btn-xs" data-open-auth="Reporter">
             Sign In Now
           </button>
         </div>
 
-        <!-- 1. Reporter Panel: Submit Emergency Report -->
-        <div id="desk-reporter" class="desk-panel active">
+        <!-- 1. Reporter Panel -->
+        <div id="desk-Reporter" class="desk-panel active">
           <div class="desk-grid-2">
             <form id="report-incident-form" class="card form-card">
               <div class="card-head">
                 <h3>Submit New Emergency Incident</h3>
-                <span class="pill-info">Passport Google OAuth Enabled</span>
+                <span class="pill-info">POST /api/incidents (Reporter)</span>
               </div>
+
+              <div id="reporter-form-error" class="form-error-box hidden"></div>
 
               <div class="form-row">
                 <div class="form-group">
-                  <label for="inc-title">Incident Summary</label>
+                  <label for="inc-title">Incident Title (5–150 chars)</label>
                   <input
                     id="inc-title"
                     type="text"
                     required
-                    placeholder="e.g., Water main break flooding subway entrance"
+                    minlength="5"
+                    maxlength="150"
+                    placeholder="e.g., Transformer Explosion on 5th Ave"
                   />
                 </div>
               </div>
@@ -499,13 +529,39 @@
                 <div class="form-group">
                   <label for="inc-category">Emergency Category</label>
                   <select id="inc-category" required>
-                    <option value="Structural Fire">Structural Fire</option>
-                    <option value="Medical Emergency">Medical Emergency</option>
-                    <option value="Power / Grid Failure">Power / Grid Failure</option>
-                    <option value="Transit / Traffic">Transit / Traffic</option>
-                    <option value="HazMat / Gas Leak">HazMat / Gas Leak</option>
-                    <option value="Flooding / Storm">Flooding / Storm</option>
+                    <option value="Fire">Fire</option>
+                    <option value="Medical">Medical</option>
+                    <option value="Crime">Crime</option>
+                    <option value="Traffic">Traffic</option>
+                    <option value="Natural Disaster">Natural Disaster</option>
+                    <option value="Infrastructure">Infrastructure</option>
+                    <option value="Hazmat">Hazmat</option>
+                    <option value="Other">Other</option>
                   </select>
+                </div>
+
+                <div class="form-group">
+                  <label for="inc-severity">Severity</label>
+                  <select id="inc-severity" required>
+                    <option value="Critical">Critical</option>
+                    <option value="High">High</option>
+                    <option value="Medium" selected>Medium</option>
+                    <option value="Low">Low</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-row two-col">
+                <div class="form-group">
+                  <label for="inc-address">Street Address (3–300 chars)</label>
+                  <input
+                    id="inc-address"
+                    type="text"
+                    required
+                    minlength="3"
+                    maxlength="300"
+                    placeholder="e.g., 350 5th Ave, New York, NY"
+                  />
                 </div>
 
                 <div class="form-group">
@@ -514,125 +570,539 @@
                     <option value="Manhattan">Manhattan</option>
                     <option value="Brooklyn">Brooklyn</option>
                     <option value="Queens">Queens</option>
-                    <option value="The Bronx">The Bronx</option>
+                    <option value="Bronx">Bronx</option>
                     <option value="Staten Island">Staten Island</option>
+                    <option value="Other">Other</option>
                   </select>
                 </div>
               </div>
 
-              <div class="form-row two-col">
+              <div class="form-row three-col">
                 <div class="form-group">
-                  <label for="inc-address">Street / Landmark</label>
-                  <input
-                    id="inc-address"
-                    type="text"
-                    required
-                    placeholder="e.g., Fulton St &amp; Broadway"
-                  />
+                  <label for="inc-landmark">Landmark (optional)</label>
+                  <input id="inc-landmark" type="text" maxlength="150" placeholder="e.g., Near Empire State Building" />
                 </div>
-
                 <div class="form-group">
-                  <label for="inc-severity">Reported Severity</label>
-                  <select id="inc-severity" required>
-                    <option value="critical">Critical (Triggers Severe Flash)</option>
-                    <option value="high">High Priority</option>
-                    <option value="moderate" selected>Moderate</option>
-                    <option value="low">Low</option>
-                  </select>
+                  <label for="inc-lat">Latitude (optional)</label>
+                  <input id="inc-lat" type="number" step="any" min="-90" max="90" placeholder="e.g., 40.7484" />
+                </div>
+                <div class="form-group">
+                  <label for="inc-lng">Longitude (optional)</label>
+                  <input id="inc-lng" type="number" step="any" min="-180" max="180" placeholder="e.g., -73.9857" />
                 </div>
               </div>
 
               <div class="form-group">
-                <label for="inc-notes">Details &amp; Immediate Hazards</label>
+                <label for="inc-description">Description &amp; Immediate Hazards (10–2000 chars)</label>
                 <textarea
-                  id="inc-notes"
+                  id="inc-description"
                   rows="3"
                   required
-                  placeholder="Describe visible hazards, people affected, and access constraints..."
+                  minlength="10"
+                  maxlength="2000"
+                  placeholder="Describe visible hazards, people affected, and access details..."
                 ></textarea>
               </div>
 
-              <button type="submit" class="btn btn-danger btn-full">
-                Submit Incident &amp; Launch Live Tracker
+              <button type="submit" id="submit-incident-btn" class="btn btn-danger btn-full">
+                Submit Emergency Incident
               </button>
             </form>
 
             <div class="card">
               <div class="card-head">
-                <h3>How Reporter Tracking Works</h3>
+                <h3>My Reported Incidents &amp; Workflow</h3>
                 <span class="mono-small">END-TO-END VISIBILITY</span>
               </div>
               <ol class="process-steps-list">
                 <li>
-                  <strong>1. Instant Google Sign-In:</strong> Reporters authenticate rapidly via
-                  <code>passport-google-oauth20</code> without privileged role escalation.
+                  <strong>1. Google OAuth Sign-In:</strong> Citizens authenticate via
+                  <code>passport-google-oauth20</code> as Reporters.
                 </li>
                 <li>
-                  <strong>2. Severe Spot Detection:</strong> Critical submissions immediately flash an
-                  alert banner across active Coordinator &amp; Responder screens.
+                  <strong>2. Edit or Withdraw Early:</strong> You may edit or delete your report
+                  while its status remains <em>Reported</em>.
                 </li>
                 <li>
-                  <strong>3. Delivery-Style Live Progress:</strong> Watch your report move from
-                  <em>Reported</em> &rarr; <em>Prioritized</em> &rarr; <em>Dispatched</em> &rarr;
-                  <em>On Scene</em> &rarr; <em>Resolved</em> with live unit ETA.
+                  <strong>3. Live 6-Stage Tracking:</strong> Follow progress across
+                  <em>Reported</em> &rarr; <em>Reviewed</em> &rarr; <em>Prioritised</em> &rarr;
+                  <em>Dispatched</em> &rarr; <em>In Progress</em> &rarr; <em>Resolved</em>.
                 </li>
               </ol>
               <div class="mini-status-box">
-                <span>Currently tracking:</span>
-                <strong id="reporter-tracking-summary">#OSNY-4092 — En Route (3 min)</strong>
+                <span>Currently selected incident:</span>
+                <strong id="reporter-tracking-summary">None selected</strong>
               </div>
+              <div id="reporter-own-actions" class="reporter-own-list"></div>
             </div>
           </div>
         </div>
 
-        <!-- 2. Coordinator Panel: Prioritize & Assign Responders -->
-        <div id="desk-coordinator" class="desk-panel">
-          <div class="card">
+        <!-- 2. Coordinator Panel -->
+        <div id="desk-Coordinator" class="desk-panel">
+          <div class="sub-tabs" role="tablist" aria-label="Coordinator modules">
+            <button type="button" class="sub-tab active" data-coord-tab="incidents">Incident Triage &amp; Dispatch</button>
+            <button type="button" class="sub-tab" data-coord-tab="teams">Response Teams</button>
+            <button type="button" class="sub-tab" data-coord-tab="assignments">Assignments</button>
+            <button type="button" class="sub-tab" data-coord-tab="users">Personnel &amp; Users</button>
+          </div>
+
+          <!-- Coordinator Sub-Tab 1: Incidents Triage & Dispatch -->
+          <div id="coord-panel-incidents" class="coord-subpanel active card">
             <div class="card-head">
               <div>
-                <h3>Coordinator Triage &amp; Dispatch Queue</h3>
+                <h3>Coordinator Triage, Prioritisation &amp; Dispatch Queue</h3>
                 <p class="muted-text">
-                  Review incoming incidents, override priority levels, and allocate available responder units.
+                  Enforces strict backend lifecycle: Reported &rarr; Review &rarr; Prioritise &rarr; Dispatch Team.
                 </p>
               </div>
-              <button id="coord-broadcast-btn" class="btn btn-danger btn-sm">
-                Broadcast Severe Spot Alert
-              </button>
+              <span class="pill-info">PATCH /api/incidents/:id/*</span>
             </div>
             <div class="table-responsive">
               <table class="ops-table">
                 <thead>
                   <tr>
-                    <th>ID</th>
-                    <th>Incident &amp; Location</th>
-                    <th>Priority</th>
+                    <th>Incident</th>
+                    <th>Severity / Priority</th>
                     <th>Stage</th>
-                    <th>Assign Available Team</th>
-                    <th>Action</th>
+                    <th>Assigned Team</th>
+                    <th>Workflow Action</th>
                   </tr>
                 </thead>
-                <tbody id="coordinator-table-body">
-                  <!-- Populated by script.js -->
-                </tbody>
+                <tbody id="coordinator-table-body"></tbody>
               </table>
+            </div>
+            <div id="coord-incidents-pagination" class="pagination-bar hidden">
+              <button type="button" id="coord-inc-prev" class="btn btn-ghost btn-xs">Prev</button>
+              <span id="coord-inc-page-info" class="mono-small">Page 1 of 1</span>
+              <button type="button" id="coord-inc-next" class="btn btn-ghost btn-xs">Next</button>
+            </div>
+          </div>
+
+          <!-- Coordinator Sub-Tab 2: Teams CRUD -->
+          <div id="coord-panel-teams" class="coord-subpanel">
+            <div class="desk-grid-2">
+              <form id="create-team-form" class="card form-card">
+                <div class="card-head">
+                  <h3>Create Response Team</h3>
+                  <span class="pill-info">POST /api/teams</span>
+                </div>
+                <div id="team-form-error" class="form-error-box hidden"></div>
+                <div class="form-row two-col">
+                  <div class="form-group">
+                    <label for="team-name">Team Name</label>
+                    <input id="team-name" type="text" required minlength="2" maxlength="100" placeholder="e.g., Engine 42" />
+                  </div>
+                  <div class="form-group">
+                    <label for="team-type">Team Type</label>
+                    <select id="team-type" required>
+                      <option value="Fire">Fire</option>
+                      <option value="Medical">Medical</option>
+                      <option value="Police">Police</option>
+                      <option value="Rescue">Rescue</option>
+                      <option value="Hazmat">Hazmat</option>
+                      <option value="Utility">Utility</option>
+                      <option value="General">General</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-row two-col">
+                  <div class="form-group">
+                    <label for="team-status">Initial Status</label>
+                    <select id="team-status">
+                      <option value="Available" selected>Available</option>
+                      <option value="Dispatched">Dispatched</option>
+                      <option value="Busy">Busy</option>
+                      <option value="Offline">Offline</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="team-base">Base Location</label>
+                    <input id="team-base" type="text" maxlength="200" placeholder="e.g., Midtown Station 42" />
+                  </div>
+                </div>
+                <div class="form-row two-col">
+                  <div class="form-group">
+                    <label for="team-phone">Contact Phone</label>
+                    <input id="team-phone" type="text" maxlength="30" placeholder="e.g., 212-555-0199" />
+                  </div>
+                  <div class="form-group">
+                    <label for="team-radio">Radio Channel</label>
+                    <input id="team-radio" type="text" maxlength="50" placeholder="e.g., TAC-1" />
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label>Assign Active Responder Members</label>
+                  <div id="create-team-members-box" class="checkbox-list"></div>
+                </div>
+                <button type="submit" class="btn btn-primary btn-full">Create Response Team</button>
+              </form>
+
+              <div class="card">
+                <div class="card-head">
+                  <h3>All Response Teams</h3>
+                  <div class="inline-filters">
+                    <select id="coord-team-filter-status" class="inline-select">
+                      <option value="">All Statuses</option>
+                      <option value="Available">Available</option>
+                      <option value="Dispatched">Dispatched</option>
+                      <option value="Busy">Busy</option>
+                      <option value="Offline">Offline</option>
+                    </select>
+                    <select id="coord-team-filter-type" class="inline-select">
+                      <option value="">All Types</option>
+                      <option value="Fire">Fire</option>
+                      <option value="Medical">Medical</option>
+                      <option value="Police">Police</option>
+                      <option value="Rescue">Rescue</option>
+                      <option value="Hazmat">Hazmat</option>
+                      <option value="Utility">Utility</option>
+                      <option value="General">General</option>
+                    </select>
+                    <select id="coord-team-filter-active" class="inline-select">
+                      <option value="">Active + Inactive</option>
+                      <option value="true">Active Only</option>
+                      <option value="false">Inactive Only</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="table-responsive">
+                  <table class="ops-table">
+                    <thead>
+                      <tr>
+                        <th>Team</th>
+                        <th>Status</th>
+                        <th>Members</th>
+                        <th>Incidents</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="coord-teams-table-body"></tbody>
+                  </table>
+                </div>
+                <div id="teams-pagination" class="pagination-bar hidden">
+                  <button type="button" id="teams-prev-page" class="btn btn-ghost btn-xs">Prev</button>
+                  <span id="teams-page-info" class="mono-small">Page 1 of 1</span>
+                  <button type="button" id="teams-next-page" class="btn btn-ghost btn-xs">Next</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Coordinator Sub-Tab 3: Assignments -->
+          <div id="coord-panel-assignments" class="coord-subpanel">
+            <div class="desk-grid-2">
+              <form id="create-assignment-form" class="card form-card">
+                <div class="card-head">
+                  <h3>Create Dispatch Assignment</h3>
+                  <span class="pill-info">POST /api/assignments</span>
+                </div>
+                <div id="assignment-form-error" class="form-error-box hidden"></div>
+                <div class="form-group">
+                  <label for="assign-incident-select">Prioritised Incident</label>
+                  <select id="assign-incident-select" required></select>
+                </div>
+                <div class="form-group">
+                  <label for="assign-team-select">Available Active Team</label>
+                  <select id="assign-team-select" required></select>
+                </div>
+                <div class="form-group">
+                  <label for="assign-notes">Dispatch Notes (optional)</label>
+                  <textarea id="assign-notes" rows="3" maxlength="1000" placeholder="Dispatch instructions for the response unit..."></textarea>
+                </div>
+                <button type="submit" class="btn btn-primary btn-full">Create Assignment &amp; Dispatch</button>
+              </form>
+
+              <div class="card">
+                <div class="card-head">
+                  <h3>All Dispatch Assignments</h3>
+                  <div class="inline-filters">
+                    <select id="coord-assign-filter-status" class="inline-select">
+                      <option value="">All Statuses</option>
+                      <option value="Assigned">Assigned</option>
+                      <option value="Active">Active</option>
+                      <option value="Completed">Completed</option>
+                      <option value="Cancelled">Cancelled</option>
+                    </select>
+                    <select id="coord-assign-filter-team" class="inline-select">
+                      <option value="">All Teams</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="table-responsive">
+                  <table class="ops-table">
+                    <thead>
+                      <tr>
+                        <th>Incident</th>
+                        <th>Team</th>
+                        <th>Status</th>
+                        <th>Assigned</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="coord-assignments-table-body"></tbody>
+                  </table>
+                </div>
+                <div id="coord-assign-pagination" class="pagination-bar hidden">
+                  <button type="button" id="coord-assign-prev" class="btn btn-ghost btn-xs">Prev</button>
+                  <span id="coord-assign-page-info" class="mono-small">Page 1 of 1</span>
+                  <button type="button" id="coord-assign-next" class="btn btn-ghost btn-xs">Next</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Coordinator Sub-Tab 4: Users Provisioning & Management -->
+          <div id="coord-panel-users" class="coord-subpanel">
+            <div class="desk-grid-2">
+              <form id="create-user-form" class="card form-card">
+                <div class="card-head">
+                  <h3>Provision Coordinator / Responder</h3>
+                  <span class="pill-info">POST /api/users</span>
+                </div>
+                <div id="user-form-error" class="form-error-box hidden"></div>
+                <div class="form-row two-col">
+                  <div class="form-group">
+                    <label for="new-user-name">Full Name</label>
+                    <input id="new-user-name" type="text" required minlength="2" maxlength="100" placeholder="Full name" />
+                  </div>
+                  <div class="form-group">
+                    <label for="new-user-email">Email Address</label>
+                    <input id="new-user-email" type="email" required placeholder="member@osny.gov" />
+                  </div>
+                </div>
+                <div class="form-row two-col">
+                  <div class="form-group">
+                    <label for="new-user-password">Temporary Password (min 8 chars)</label>
+                    <input id="new-user-password" type="password" required minlength="8" placeholder="Minimum 8 characters" />
+                  </div>
+                  <div class="form-group">
+                    <label for="new-user-role">Role</label>
+                    <select id="new-user-role" required>
+                      <option value="Responder">Responder</option>
+                      <option value="Coordinator">Coordinator</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-row two-col">
+                  <div class="form-group">
+                    <label for="new-user-team">Assign Team (Responders only)</label>
+                    <select id="new-user-team">
+                      <option value="">Unassigned</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="new-user-badge">Badge Number</label>
+                    <input id="new-user-badge" type="text" maxlength="50" placeholder="e.g., RESP-101" />
+                  </div>
+                </div>
+                <div class="form-row two-col">
+                  <div class="form-group">
+                    <label for="new-user-department">Department</label>
+                    <input id="new-user-department" type="text" maxlength="100" placeholder="e.g., FDNY Rescue" />
+                  </div>
+                  <div class="form-group">
+                    <label for="new-user-phone">Phone</label>
+                    <input id="new-user-phone" type="text" maxlength="30" placeholder="e.g., 212-555-0101" />
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="new-user-address">Station / Office Address</label>
+                  <input id="new-user-address" type="text" maxlength="250" placeholder="Optional address" />
+                </div>
+                <button type="submit" class="btn btn-primary btn-full">Provision Account</button>
+              </form>
+
+              <div class="card">
+                <div class="card-head">
+                  <h3>Personnel Directory</h3>
+                  <div class="inline-filters">
+                    <input id="coord-user-search" type="search" class="inline-select" placeholder="Search name/email..." />
+                    <select id="coord-user-filter-role" class="inline-select">
+                      <option value="">All Roles</option>
+                      <option value="Coordinator">Coordinator</option>
+                      <option value="Responder">Responder</option>
+                      <option value="Reporter">Reporter</option>
+                    </select>
+                    <select id="coord-user-filter-active" class="inline-select">
+                      <option value="">All States</option>
+                      <option value="true">Active</option>
+                      <option value="false">Inactive</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="table-responsive">
+                  <table class="ops-table">
+                    <thead>
+                      <tr>
+                        <th>User</th>
+                        <th>Role &amp; Provider</th>
+                        <th>Team</th>
+                        <th>State</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="coord-users-table-body"></tbody>
+                  </table>
+                </div>
+                <div id="coord-users-pagination" class="pagination-bar hidden">
+                  <button type="button" id="coord-users-prev" class="btn btn-ghost btn-xs">Prev</button>
+                  <span id="coord-users-page-info" class="mono-small">Page 1 of 1</span>
+                  <button type="button" id="coord-users-next" class="btn btn-ghost btn-xs">Next</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- 3. Responder Panel: Update Assigned Incidents -->
-        <div id="desk-responder" class="desk-panel">
-          <div class="card">
+        <!-- 3. Responder Panel -->
+        <div id="desk-Responder" class="desk-panel">
+          <div class="sub-tabs" role="tablist" aria-label="Responder modules">
+            <button type="button" class="sub-tab active" data-resp-tab="incidents">Assigned Incidents</button>
+            <button type="button" class="sub-tab" data-resp-tab="assignments">Team Assignments</button>
+            <button type="button" class="sub-tab" data-resp-tab="team">My Response Team</button>
+          </div>
+
+          <div id="resp-panel-incidents" class="resp-subpanel active card">
             <div class="card-head">
               <div>
                 <h3>Responder Field Operations Terminal</h3>
                 <p class="muted-text">
-                  Manage assigned incidents and push real-time status updates to the live tracker.
+                  Update assigned incidents from Dispatched &rarr; In Progress &rarr; Resolved.
                 </p>
               </div>
-              <span class="pill-info">Passport Local Auth</span>
+              <span class="pill-info">PATCH /api/incidents/:id/status</span>
             </div>
-            <div id="responder-cards-grid" class="responder-grid">
-              <!-- Populated by script.js -->
+            <div id="responder-cards-grid" class="responder-grid"></div>
+          </div>
+
+          <div id="resp-panel-assignments" class="resp-subpanel card">
+            <div class="card-head">
+              <div>
+                <h3>Team Assignments</h3>
+                <p class="muted-text">Activate assigned dispatches or mark active assignments completed.</p>
+              </div>
+              <select id="resp-assign-filter-status" class="inline-select">
+                <option value="">All Statuses</option>
+                <option value="Assigned">Assigned</option>
+                <option value="Active">Active</option>
+                <option value="Completed">Completed</option>
+                <option value="Cancelled">Cancelled</option>
+              </select>
+            </div>
+            <div class="table-responsive">
+              <table class="ops-table">
+                <thead>
+                  <tr>
+                    <th>Incident</th>
+                    <th>Team</th>
+                    <th>Status</th>
+                    <th>Notes</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="resp-assignments-table-body"></tbody>
+              </table>
+            </div>
+            <div id="resp-assign-pagination" class="pagination-bar hidden">
+              <button type="button" id="resp-assign-prev" class="btn btn-ghost btn-xs">Prev</button>
+              <span id="resp-assign-page-info" class="mono-small">Page 1 of 1</span>
+              <button type="button" id="resp-assign-next" class="btn btn-ghost btn-xs">Next</button>
+            </div>
+          </div>
+
+          <div id="resp-panel-team" class="resp-subpanel card">
+            <div class="card-head">
+              <div>
+                <h3>My Assigned Response Team(s)</h3>
+                <p class="muted-text">Inspect team roster and update availability status.</p>
+              </div>
+              <span class="pill-info">PATCH /api/teams/:id/status</span>
+            </div>
+            <div id="resp-teams-grid" class="responder-grid"></div>
+          </div>
+        </div>
+
+        <!-- 4. Authenticated User Profile & Security Panel -->
+        <div id="desk-Profile" class="desk-panel">
+          <div class="desk-grid-2">
+            <form id="self-profile-form" class="card form-card">
+              <div class="card-head">
+                <h3>My Profile Details</h3>
+                <span class="pill-info">GET / PATCH /api/users/:id</span>
+              </div>
+              <div id="self-profile-error" class="form-error-box hidden"></div>
+              <div class="form-row two-col">
+                <div class="form-group">
+                  <label for="self-name">Full Name</label>
+                  <input id="self-name" type="text" required minlength="2" maxlength="100" />
+                </div>
+                <div class="form-group">
+                  <label for="self-email">Email (read-only)</label>
+                  <input id="self-email" type="email" disabled />
+                </div>
+              </div>
+              <div class="form-row two-col">
+                <div class="form-group">
+                  <label for="self-role">Role</label>
+                  <input id="self-role" type="text" disabled />
+                </div>
+                <div class="form-group">
+                  <label for="self-provider">Auth Provider</label>
+                  <input id="self-provider" type="text" disabled />
+                </div>
+              </div>
+              <div class="form-row two-col">
+                <div class="form-group">
+                  <label for="self-phone">Phone</label>
+                  <input id="self-phone" type="text" maxlength="30" />
+                </div>
+                <div class="form-group">
+                  <label for="self-badge">Badge Number</label>
+                  <input id="self-badge" type="text" maxlength="50" />
+                </div>
+              </div>
+              <div class="form-row two-col">
+                <div class="form-group">
+                  <label for="self-department">Department</label>
+                  <input id="self-department" type="text" maxlength="100" />
+                </div>
+                <div class="form-group">
+                  <label for="self-avatar">Avatar URL</label>
+                  <input id="self-avatar" type="text" />
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="self-address">Address</label>
+                <input id="self-address" type="text" maxlength="250" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-full">Save Profile</button>
+            </form>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>Password &amp; Session Security</h3>
+                <span class="pill-info">PATCH /api/users/me/password</span>
+              </div>
+              <div id="password-google-note" class="privileged-notice hidden">
+                Password management is only available for local Coordinator and Responder accounts. Your Reporter account authenticates via Google OAuth 2.0.
+              </div>
+              <form id="change-password-form" class="auth-form">
+                <div id="password-form-error" class="form-error-box hidden"></div>
+                <div class="form-group">
+                  <label for="pw-current">Current Password</label>
+                  <input id="pw-current" type="password" required />
+                </div>
+                <div class="form-group">
+                  <label for="pw-new">New Password (min 8 chars)</label>
+                  <input id="pw-new" type="password" required minlength="8" />
+                </div>
+                <div class="form-group">
+                  <label for="pw-confirm">Confirm New Password</label>
+                  <input id="pw-confirm" type="password" required minlength="8" />
+                </div>
+                <button type="submit" class="btn btn-primary btn-full">Update Password</button>
+              </form>
             </div>
           </div>
         </div>
@@ -651,17 +1121,13 @@
 
         <div class="analytics-grid">
           <div class="card">
-            <h3>Priority Distribution</h3>
-            <div id="priority-bars" class="bar-chart-list">
-              <!-- Populated by script.js -->
-            </div>
+            <h3>Severity &amp; Priority Distribution</h3>
+            <div id="priority-bars" class="bar-chart-list"></div>
           </div>
 
           <div class="card">
             <h3>Borough Load Overview</h3>
-            <div id="borough-bars" class="bar-chart-list">
-              <!-- Populated by script.js -->
-            </div>
+            <div id="borough-bars" class="bar-chart-list"></div>
           </div>
 
           <div class="card workflow-card">
@@ -669,17 +1135,17 @@
             <div class="workflow-chain">
               <div class="wf-node">
                 <span class="wf-role">REPORTER</span>
-                <span class="wf-desc">Google OAuth 2.0 &bull; Submit Report</span>
+                <span class="wf-desc">Google OAuth 2.0 &bull; Submit / Edit / Track Reports</span>
               </div>
               <div class="wf-arrow">&darr;</div>
               <div class="wf-node">
                 <span class="wf-role">COORDINATOR</span>
-                <span class="wf-desc">Local Strategy &bull; Prioritize &amp; Assign Team</span>
+                <span class="wf-desc">Local Strategy &bull; Review, Prioritise, Dispatch, Manage Teams &amp; Users</span>
               </div>
               <div class="wf-arrow">&darr;</div>
               <div class="wf-node">
                 <span class="wf-role">RESPONDER</span>
-                <span class="wf-desc">Local Strategy &bull; Live GPS &amp; Resolution</span>
+                <span class="wf-desc">Local Strategy &bull; Accept Dispatch, In Progress &amp; Resolve</span>
               </div>
             </div>
           </div>
@@ -692,7 +1158,7 @@
     <div class="container footer-inner">
       <div>
         <strong>OPERATION: SAVE NEW YORK</strong>
-        <p>Emergency Incident Reporting, Prioritisation &amp; Response Coordination Prototype.</p>
+        <p>Emergency Incident Reporting, Prioritisation &amp; Response Coordination Platform.</p>
       </div>
       <p class="disclaimer">
         Academic prototype built for demonstration. Not a substitute for official 911 emergency services.
@@ -700,43 +1166,44 @@
     </div>
   </footer>
 
-  <!-- Passport.js Role-Based Auth Modal (Sign In & Register) -->
+  <!-- Passport.js Role-Based Auth Modal -->
   <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
     <div class="modal-card">
-      <button id="close-auth-modal" class="modal-close" aria-label="Close modal">&times;</button>
+      <button id="close-auth-modal" type="button" class="modal-close" aria-label="Close modal">&times;</button>
 
       <div class="modal-header">
         <span class="mono-tag">PASSPORT.JS AUTHENTICATION</span>
         <h2 id="auth-modal-title">Sign In to Operation: Save New York</h2>
       </div>
 
-      <!-- Sign In / Register Switch -->
-      <div class="auth-mode-tabs">
-        <button id="tab-signin" class="auth-mode-tab active">Sign In</button>
-        <button id="tab-register" class="auth-mode-tab">Register</button>
-      </div>
+      <div id="auth-modal-error" class="form-error-box hidden"></div>
 
       <!-- Role Selection -->
       <div class="role-selector-grid">
-        <button type="button" class="role-select-card active" data-auth-role="reporter">
+        <button type="button" class="role-select-card active" data-auth-role="Reporter">
           <span class="role-icon">📢</span>
           <strong>Reporter</strong>
           <small>Google OAuth 2.0</small>
         </button>
-        <button type="button" class="role-select-card" data-auth-role="coordinator">
+        <button type="button" class="role-select-card" data-auth-role="Coordinator">
           <span class="role-icon">🎛️</span>
           <strong>Coordinator</strong>
           <small>Local Strategy</small>
         </button>
-        <button type="button" class="role-select-card" data-auth-role="responder">
+        <button type="button" class="role-select-card" data-auth-role="Responder">
           <span class="role-icon">🚑</span>
           <strong>Responder</strong>
           <small>Local Strategy</small>
         </button>
       </div>
 
-      <!-- Reporter Auth Section (Passport Google OAuth 2.0 + Reporter Registration) -->
+      <!-- Reporter Auth Section (Passport Google OAuth 2.0 only) -->
       <div id="auth-reporter-panel" class="auth-role-panel">
+        <div id="google-oauth-status-note" class="privileged-notice hidden"></div>
+        <p class="muted-text auth-helper-text">
+          Reporters authenticate securely through Google OAuth 2.0 (<code>GET /api/auth/google</code>).
+          New Reporter accounts are provisioned automatically upon first Google sign-in.
+        </p>
         <button id="google-oauth-btn" type="button" class="btn-google">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
             <path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.7 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z"/>
@@ -744,61 +1211,48 @@
             <path fill="#FBBC05" d="M5.3 14.8c-.2-.8-.4-1.6-.4-2.5s.2-1.7.4-2.5L1.6 7C.6 9 0 11.2 0 13.5s.6 4.5 1.6 6.5l3.7-2.9z"/>
             <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3.1 0-5.8-2.1-6.7-5l-3.7 2.9C3.5 21.4 7.4 24 12 24z"/>
           </svg>
-          <span>Continue with Google (passport-google-oauth20)</span>
+          <span>Continue with Google (OAuth 2.0)</span>
         </button>
-
-        <div class="divider-or"><span>or Reporter email access</span></div>
-
-        <form id="reporter-form" class="auth-form">
-          <div id="reporter-name-group" class="form-group hidden">
-            <label for="rep-name">Full Name</label>
-            <input id="rep-name" type="text" placeholder="Jordan Blake" />
-          </div>
-          <div class="form-group">
-            <label for="rep-email">Email Address</label>
-            <input id="rep-email" type="email" required value="citizen.ny@gmail.com" />
-          </div>
-          <div class="form-group">
-            <label for="rep-password">Password</label>
-            <input id="rep-password" type="password" required value="demo1234" />
-          </div>
-          <button type="submit" class="btn btn-primary btn-full" id="reporter-submit-btn">
-            Sign In as Reporter
-          </button>
-        </form>
       </div>
 
       <!-- Coordinator / Responder Auth Section (Passport Local Strategy) -->
       <div id="auth-privileged-panel" class="auth-role-panel hidden">
-        <div class="privileged-notice" id="privileged-notice">
+        <div class="privileged-notice">
           <strong>Provisioned Credentials Only (<code>passport-local</code>):</strong>
-          Users cannot self-register as Coordinator or Responder. Use provisioned credentials below.
+          Coordinator and Responder accounts are provisioned by an administrator/coordinator and authenticate via <code>POST /api/auth/login</code>.
         </div>
 
         <form id="local-auth-form" class="auth-form">
           <div class="form-group">
             <label for="local-email">Command Email</label>
-            <input id="local-email" type="email" required value="coord.nyc@osny.gov" />
+            <input id="local-email" type="email" required placeholder="Enter provisioned email" autocomplete="username" />
           </div>
           <div class="form-group">
-            <label for="local-password">Access Passcode</label>
-            <input id="local-password" type="password" required value="command2026" />
-          </div>
-
-          <div class="demo-creds-box">
-            <span>Quick Demo Fill:</span>
-            <button type="button" id="fill-coord-btn" class="btn btn-xs btn-ghost">Coordinator</button>
-            <button type="button" id="fill-resp-btn" class="btn btn-xs btn-ghost">Responder</button>
+            <label for="local-password">Password</label>
+            <input id="local-password" type="password" required placeholder="Enter password" autocomplete="current-password" />
           </div>
 
           <button type="submit" class="btn btn-primary btn-full" id="local-submit-btn">
-            Authenticate via Passport Local
+            Sign In via Passport Local
           </button>
         </form>
       </div>
     </div>
   </div>
 
-  <script src="script_opsny.js"></script>
+  <!-- Generic Operational Action / Detail / Edit Modal -->
+  <div id="ops-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ops-modal-title">
+    <div class="modal-card modal-card-lg">
+      <button id="close-ops-modal" type="button" class="modal-close" aria-label="Close modal">&times;</button>
+      <div class="modal-header">
+        <span id="ops-modal-tag" class="mono-tag">OPERATION</span>
+        <h2 id="ops-modal-title">Details</h2>
+      </div>
+      <div id="ops-modal-error" class="form-error-box hidden"></div>
+      <div id="ops-modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/script_opsny.js"></script>
 </body>
 </html>

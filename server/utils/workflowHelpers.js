@@ -189,7 +189,8 @@ const dispatchTeamToIncident = async ({ incidentId, teamId, coordinatorId, notes
   const populatedIncident = await Incident.findById(updatedIncident._id)
     .populate('reporter', 'name email')
     .populate('assignedTeam', 'name teamType status')
-    .populate('verification.verifiedBy', 'name email');
+    .populate('verification.verifiedBy', 'name email')
+    .populate('progressUpdates.updatedBy', 'name role');
 
   const populatedAssignment = await Assignment.findById(assignment._id)
     .populate('incident', 'title category severity priority status location')
@@ -212,8 +213,10 @@ const transitionResponderIncidentStatus = async ({
   targetStatus,
   userId,
   note = '',
+  assignmentNotes,
 }) => {
   const now = new Date();
+  const hasAssignmentNotes = typeof assignmentNotes === 'string' && assignmentNotes.trim().length > 0;
 
   if (targetStatus === INCIDENT_STATUS.IN_PROGRESS) {
     if (incident.status !== INCIDENT_STATUS.DISPATCHED) {
@@ -232,13 +235,18 @@ const transitionResponderIncidentStatus = async ({
     });
     await incident.save();
 
+    const assignUpdate = { status: ASSIGNMENT_STATUS.ACTIVE };
+    if (hasAssignmentNotes) {
+      assignUpdate.notes = assignmentNotes.trim();
+    }
+
     await Assignment.findOneAndUpdate(
       {
         incident: incident._id,
         team: incident.assignedTeam,
         status: ASSIGNMENT_STATUS.ASSIGNED,
       },
-      { $set: { status: ASSIGNMENT_STATUS.ACTIVE } }
+      { $set: assignUpdate }
     );
 
     if (incident.assignedTeam) {
@@ -264,18 +272,21 @@ const transitionResponderIncidentStatus = async ({
     });
     await incident.save();
 
+    const assignUpdate = {
+      status: ASSIGNMENT_STATUS.COMPLETED,
+      completedAt: now,
+    };
+    if (hasAssignmentNotes) {
+      assignUpdate.notes = assignmentNotes.trim();
+    }
+
     await Assignment.findOneAndUpdate(
       {
         incident: incident._id,
         team: incident.assignedTeam,
         status: { $in: [ASSIGNMENT_STATUS.ASSIGNED, ASSIGNMENT_STATUS.ACTIVE] },
       },
-      {
-        $set: {
-          status: ASSIGNMENT_STATUS.COMPLETED,
-          completedAt: now,
-        },
-      }
+      { $set: assignUpdate }
     );
 
     if (incident.assignedTeam) {

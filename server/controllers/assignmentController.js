@@ -206,6 +206,7 @@ const updateAssignmentStatus = asyncHandler(async (req, res) => {
       targetStatus: mappedIncidentStatus,
       userId: req.user._id,
       note: notes || '',
+      assignmentNotes: notes,
     });
   }
 
