@@ -46,8 +46,23 @@ All responses follow a consistent JSON envelope:
 
 ## 2. Authentication APIs (`/api/auth`)
 
+### `POST /api/auth/register`
+- **Auth:** Public (creates a `Reporter` account with local credentials)
+- **Request Body:**
+```json
+{
+  "name": "Jane Citizen",
+  "email": "jane@example.com",
+  "password": "YourSecurePassword123",
+  "profile": {
+    "phone": "212-555-0150"
+  }
+}
+```
+- **Response (`201`):** Creates Reporter account, sets `HttpOnly` session cookie `osny.sid`, and returns user object. Rejects attempts to self-assign `Coordinator` or `Responder` roles with `403`.
+
 ### `POST /api/auth/login`
-- **Auth:** Public (Coordinator & Responder accounts only)
+- **Auth:** Public (Local accounts: `Coordinator`, `Responder`, and registered `Reporter` accounts)
 - **Request Body:**
 ```json
 {

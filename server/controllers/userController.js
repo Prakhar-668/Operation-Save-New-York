@@ -210,8 +210,8 @@ const updateUser = asyncHandler(async (req, res) => {
       if (isSelf) {
         throw new AppError('Coordinators cannot change their own role', 400);
       }
-      if (targetUser.authProvider !== AUTH_PROVIDERS.LOCAL) {
-        throw new AppError('Cannot change the role of a Google OAuth Reporter account', 400);
+      if (targetUser.authProvider !== AUTH_PROVIDERS.LOCAL || targetUser.role === ROLES.REPORTER) {
+        throw new AppError('Cannot change the role of a Reporter account', 400);
       }
       if (![ROLES.COORDINATOR, ROLES.RESPONDER].includes(req.body.role)) {
         throw new AppError('Local user role can only be Coordinator or Responder', 400);

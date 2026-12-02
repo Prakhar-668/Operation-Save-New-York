@@ -48,12 +48,9 @@ const configurePassport = (env) => {
             return done(null, false, { message: 'Account is deactivated. Contact a coordinator.' });
           }
 
-          if (
-            user.authProvider !== AUTH_PROVIDERS.LOCAL ||
-            ![ROLES.COORDINATOR, ROLES.RESPONDER].includes(user.role)
-          ) {
+          if (user.authProvider !== AUTH_PROVIDERS.LOCAL) {
             return done(null, false, {
-              message: 'Local login is restricted to Coordinator and Responder accounts',
+              message: 'This account uses Google Sign-In. Please continue with Google.',
             });
           }
 

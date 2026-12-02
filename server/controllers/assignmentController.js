@@ -154,7 +154,9 @@ const updateAssignmentStatus = asyncHandler(async (req, res) => {
     }
 
     assignment.status = ASSIGNMENT_STATUS.CANCELLED;
-    if (notes !== undefined) assignment.notes = notes;
+    if (typeof notes === 'string' && notes.trim().length > 0) {
+      assignment.notes = notes.trim();
+    }
     await assignment.save();
 
     await Incident.findOneAndUpdate(
@@ -164,7 +166,9 @@ const updateAssignmentStatus = asyncHandler(async (req, res) => {
         $push: {
           progressUpdates: {
             status: INCIDENT_STATUS.PRIORITISED,
-            note: notes || 'Assignment cancelled by coordinator; incident awaiting re-dispatch',
+            note:
+              (typeof notes === 'string' && notes.trim()) ||
+              'Assignment cancelled by coordinator; incident awaiting re-dispatch',
             updatedBy: req.user._id,
             updatedAt: new Date(),
           },
@@ -177,7 +181,12 @@ const updateAssignmentStatus = asyncHandler(async (req, res) => {
       { $pull: { assignedIncidents: assignment.incident } },
       { new: true }
     );
-    if (updatedTeam && updatedTeam.assignedIncidents.length === 0) {
+    if (
+      updatedTeam &&
+      updatedTeam.assignedIncidents.length === 0 &&
+      updatedTeam.isActive &&
+      updatedTeam.status !== TEAM_STATUS.OFFLINE
+    ) {
       updatedTeam.status = TEAM_STATUS.AVAILABLE;
       await updatedTeam.save();
     }

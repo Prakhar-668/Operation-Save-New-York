@@ -50,8 +50,8 @@
       <nav class="main-nav" id="main-nav" aria-label="Primary navigation">
         <a href="#home" class="nav-link active">Overview</a>
         <a href="#tracker-section" class="nav-link">Live Tracker</a>
-        <a href="#teams-panel" class="nav-link">Response Teams</a>
-        <a href="#role-workspace" class="nav-link">Role Desk</a>
+        <a href="#teams-panel" id="nav-teams-link" class="nav-link hidden">Response Teams</a>
+        <a href="#role-workspace" class="nav-link">Workspace</a>
         <a href="#analytics-section" class="nav-link">Analytics</a>
       </nav>
 
@@ -63,7 +63,8 @@
 
         <!-- Logged-Out Controls -->
         <div id="auth-logged-out" class="auth-buttons">
-          <button id="open-signin-btn" type="button" class="btn btn-primary btn-sm">Sign In</button>
+          <button id="open-signin-btn" type="button" class="btn btn-ghost btn-sm">Sign In</button>
+          <button id="open-register-btn" type="button" class="btn btn-primary btn-sm">Register</button>
         </div>
 
         <!-- Logged-In User Controls -->
@@ -88,19 +89,19 @@
     <!-- Quick Role Access Strip -->
     <div class="role-access-strip">
       <div class="container role-strip-inner">
-        <span class="strip-label">Role Portals (Passport.js):</span>
+        <span class="strip-label">Role Portals:</span>
         <div class="strip-actions">
           <button type="button" class="strip-role-btn" data-open-auth="Reporter">
-            <span class="dot dot-blue"></span> Reporter <small>(Google OAuth 2.0)</small>
+            <span class="dot dot-blue"></span> Reporter <small>(Citizen)</small>
           </button>
           <button type="button" class="strip-role-btn" data-open-auth="Coordinator">
-            <span class="dot dot-amber"></span> Coordinator <small>(Local Strategy)</small>
+            <span class="dot dot-amber"></span> Coordinator <small>(Dispatch)</small>
           </button>
           <button type="button" class="strip-role-btn" data-open-auth="Responder">
-            <span class="dot dot-green"></span> Responder <small>(Local Strategy)</small>
+            <span class="dot dot-green"></span> Responder <small>(Field Unit)</small>
           </button>
         </div>
-        <span id="last-sync-label" class="mono-small">Awaiting session</span>
+        <span id="last-sync-label" class="mono-small"></span>
       </div>
     </div>
   </header>
@@ -135,13 +136,13 @@
               Track Live Response
             </a>
             <button id="hero-auth-btn" type="button" class="btn btn-glass btn-lg">
-              Reporter Google Sign-In
+              Sign In / Register
             </button>
           </div>
 
           <div class="hero-kpis">
             <div class="kpi-card">
-              <span class="kpi-label">Active Incidents</span>
+              <span id="kpi-active-label" class="kpi-label">Active Incidents</span>
               <span id="kpi-active" class="kpi-value">--</span>
             </div>
             <div class="kpi-card">
@@ -149,7 +150,7 @@
               <span id="kpi-severe" class="kpi-value text-danger">--</span>
             </div>
             <div class="kpi-card">
-              <span class="kpi-label">Teams Available</span>
+              <span id="kpi-teams-label" class="kpi-label">Teams Available</span>
               <span id="kpi-teams" class="kpi-value text-success">--</span>
             </div>
             <div class="kpi-card">
@@ -299,7 +300,7 @@
           </div>
         </div>
 
-        <div class="command-grid">
+        <div id="command-grid" class="command-grid">
           <!-- Column 1: Live Incident Feed List -->
           <aside class="panel incident-queue-panel">
             <div class="panel-header">
@@ -443,7 +444,7 @@
             <div class="timeline-card">
               <div class="timeline-header">
                 <h4>Incident Progress &amp; Verification Timeline</h4>
-                <span class="mono-small">Synchronized with MongoDB</span>
+                <span class="mono-small">Live status log</span>
               </div>
               <ul id="track-timeline" class="timeline-list">
                 <li class="muted-text">No progress updates yet.</li>
@@ -493,7 +494,7 @@
 
         <div id="workspace-auth-notice" class="workspace-notice">
           <span id="workspace-notice-text">
-            Sign in with Passport.js to submit reports, manage incidents, dispatch teams, or update response status.
+            Sign in or create a Reporter account to submit reports, manage incidents, dispatch teams, or update response status.
           </span>
           <button id="workspace-signin-cta" type="button" class="btn btn-primary btn-xs" data-open-auth="Reporter">
             Sign In Now
@@ -506,7 +507,7 @@
             <form id="report-incident-form" class="card form-card">
               <div class="card-head">
                 <h3>Submit New Emergency Incident</h3>
-                <span class="pill-info">POST /api/incidents (Reporter)</span>
+                <span class="pill-info">Citizen Report</span>
               </div>
 
               <div id="reporter-form-error" class="form-error-box hidden"></div>
@@ -611,24 +612,9 @@
 
             <div class="card">
               <div class="card-head">
-                <h3>My Reported Incidents &amp; Workflow</h3>
-                <span class="mono-small">END-TO-END VISIBILITY</span>
+                <h3>My Reported Incidents</h3>
+                <span class="mono-small">Editable while Reported</span>
               </div>
-              <ol class="process-steps-list">
-                <li>
-                  <strong>1. Google OAuth Sign-In:</strong> Citizens authenticate via
-                  <code>passport-google-oauth20</code> as Reporters.
-                </li>
-                <li>
-                  <strong>2. Edit or Withdraw Early:</strong> You may edit or delete your report
-                  while its status remains <em>Reported</em>.
-                </li>
-                <li>
-                  <strong>3. Live 6-Stage Tracking:</strong> Follow progress across
-                  <em>Reported</em> &rarr; <em>Reviewed</em> &rarr; <em>Prioritised</em> &rarr;
-                  <em>Dispatched</em> &rarr; <em>In Progress</em> &rarr; <em>Resolved</em>.
-                </li>
-              </ol>
               <div class="mini-status-box">
                 <span>Currently selected incident:</span>
                 <strong id="reporter-tracking-summary">None selected</strong>
@@ -653,10 +639,10 @@
               <div>
                 <h3>Coordinator Triage, Prioritisation &amp; Dispatch Queue</h3>
                 <p class="muted-text">
-                  Enforces strict backend lifecycle: Reported &rarr; Review &rarr; Prioritise &rarr; Dispatch Team.
+                  Review incoming reports, assign priority, and dispatch available response teams.
                 </p>
               </div>
-              <span class="pill-info">PATCH /api/incidents/:id/*</span>
+              <span class="pill-info">Incident Queue</span>
             </div>
             <div class="table-responsive">
               <table class="ops-table">
@@ -685,7 +671,7 @@
               <form id="create-team-form" class="card form-card">
                 <div class="card-head">
                   <h3>Create Response Team</h3>
-                  <span class="pill-info">POST /api/teams</span>
+                  <span class="pill-info">Fleet Setup</span>
                 </div>
                 <div id="team-form-error" class="form-error-box hidden"></div>
                 <div class="form-row two-col">
@@ -795,7 +781,7 @@
               <form id="create-assignment-form" class="card form-card">
                 <div class="card-head">
                   <h3>Create Dispatch Assignment</h3>
-                  <span class="pill-info">POST /api/assignments</span>
+                  <span class="pill-info">Team Dispatch</span>
                 </div>
                 <div id="assignment-form-error" class="form-error-box hidden"></div>
                 <div class="form-group">
@@ -858,7 +844,7 @@
               <form id="create-user-form" class="card form-card">
                 <div class="card-head">
                   <h3>Provision Coordinator / Responder</h3>
-                  <span class="pill-info">POST /api/users</span>
+                  <span class="pill-info">Command Personnel</span>
                 </div>
                 <div id="user-form-error" class="form-error-box hidden"></div>
                 <div class="form-row two-col">
@@ -971,7 +957,7 @@
                   Update assigned incidents from Dispatched &rarr; In Progress &rarr; Resolved.
                 </p>
               </div>
-              <span class="pill-info">PATCH /api/incidents/:id/status</span>
+              <span class="pill-info">Field Updates</span>
             </div>
             <div id="responder-cards-grid" class="responder-grid"></div>
           </div>
@@ -1017,7 +1003,7 @@
                 <h3>My Assigned Response Team(s)</h3>
                 <p class="muted-text">Inspect team roster and update availability status.</p>
               </div>
-              <span class="pill-info">PATCH /api/teams/:id/status</span>
+              <span class="pill-info">Team Status</span>
             </div>
             <div id="resp-teams-grid" class="responder-grid"></div>
           </div>
@@ -1029,7 +1015,7 @@
             <form id="self-profile-form" class="card form-card">
               <div class="card-head">
                 <h3>My Profile Details</h3>
-                <span class="pill-info">GET / PATCH /api/users/:id</span>
+                <span class="pill-info">Account Profile</span>
               </div>
               <div id="self-profile-error" class="form-error-box hidden"></div>
               <div class="form-row two-col">
@@ -1082,10 +1068,10 @@
             <div class="card">
               <div class="card-head">
                 <h3>Password &amp; Session Security</h3>
-                <span class="pill-info">PATCH /api/users/me/password</span>
+                <span class="pill-info">Security</span>
               </div>
               <div id="password-google-note" class="privileged-notice hidden">
-                Password management is only available for local Coordinator and Responder accounts. Your Reporter account authenticates via Google OAuth 2.0.
+                Your account signs in with Google, so password management is handled through your Google account.
               </div>
               <form id="change-password-form" class="auth-form">
                 <div id="password-form-error" class="form-error-box hidden"></div>
@@ -1109,13 +1095,13 @@
       </div>
     </section>
 
-    <!-- Analytics & Architecture Workflow Section -->
+    <!-- Analytics Section -->
     <section id="analytics-section" class="section analytics-section">
       <div class="container">
         <div class="section-header">
           <div>
-            <span class="section-kicker">OPERATIONAL ANALYTICS &amp; WORKFLOW</span>
-            <h2 class="section-title">Incident Metrics &amp; Platform Architecture</h2>
+            <span class="section-kicker">OPERATIONAL ANALYTICS</span>
+            <h2 class="section-title">Live Incident Metrics &amp; Breakdown</h2>
           </div>
         </div>
 
@@ -1130,24 +1116,9 @@
             <div id="borough-bars" class="bar-chart-list"></div>
           </div>
 
-          <div class="card workflow-card">
-            <h3>Authentication &amp; Lifecycle Flow</h3>
-            <div class="workflow-chain">
-              <div class="wf-node">
-                <span class="wf-role">REPORTER</span>
-                <span class="wf-desc">Google OAuth 2.0 &bull; Submit / Edit / Track Reports</span>
-              </div>
-              <div class="wf-arrow">&darr;</div>
-              <div class="wf-node">
-                <span class="wf-role">COORDINATOR</span>
-                <span class="wf-desc">Local Strategy &bull; Review, Prioritise, Dispatch, Manage Teams &amp; Users</span>
-              </div>
-              <div class="wf-arrow">&darr;</div>
-              <div class="wf-node">
-                <span class="wf-role">RESPONDER</span>
-                <span class="wf-desc">Local Strategy &bull; Accept Dispatch, In Progress &amp; Resolve</span>
-              </div>
-            </div>
+          <div class="card">
+            <h3>Category Breakdown</h3>
+            <div id="category-bars" class="bar-chart-list"></div>
           </div>
         </div>
       </div>
@@ -1166,92 +1137,236 @@
     </div>
   </footer>
 
-  <!-- Passport.js Role-Based Auth Modal -->
-  <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+  <!-- Role-Based Auth Modal -->
+  <dialog id="auth-modal" class="modal-dialog" closedby="any" aria-labelledby="auth-modal-title">
     <div class="modal-card">
       <button id="close-auth-modal" type="button" class="modal-close" aria-label="Close modal">&times;</button>
 
       <div class="modal-header">
-        <span class="mono-tag">PASSPORT.JS AUTHENTICATION</span>
+        <span class="mono-tag">ACCOUNT ACCESS</span>
         <h2 id="auth-modal-title">Sign In to Operation: Save New York</h2>
       </div>
 
-      <div id="auth-modal-error" class="form-error-box hidden"></div>
+      <div id="auth-modal-error" class="form-error-box hidden" aria-live="polite"></div>
 
       <!-- Role Selection -->
       <div class="role-selector-grid">
         <button type="button" class="role-select-card active" data-auth-role="Reporter">
-          <span class="role-icon">📢</span>
+          <span class="role-icon" aria-hidden="true">📢</span>
           <strong>Reporter</strong>
-          <small>Google OAuth 2.0</small>
+          <small>Citizen Portal</small>
         </button>
         <button type="button" class="role-select-card" data-auth-role="Coordinator">
-          <span class="role-icon">🎛️</span>
+          <span class="role-icon" aria-hidden="true">🎛️</span>
           <strong>Coordinator</strong>
-          <small>Local Strategy</small>
+          <small>Triage &amp; Dispatch</small>
         </button>
         <button type="button" class="role-select-card" data-auth-role="Responder">
-          <span class="role-icon">🚑</span>
+          <span class="role-icon" aria-hidden="true">🚑</span>
           <strong>Responder</strong>
-          <small>Local Strategy</small>
+          <small>Field Unit</small>
         </button>
       </div>
 
-      <!-- Reporter Auth Section (Passport Google OAuth 2.0 only) -->
+      <!-- Reporter Auth Section (Sign In, Register, and optional Google Sign-In) -->
       <div id="auth-reporter-panel" class="auth-role-panel">
-        <div id="google-oauth-status-note" class="privileged-notice hidden"></div>
-        <p class="muted-text auth-helper-text">
-          Reporters authenticate securely through Google OAuth 2.0 (<code>GET /api/auth/google</code>).
-          New Reporter accounts are provisioned automatically upon first Google sign-in.
-        </p>
-        <button id="google-oauth-btn" type="button" class="btn-google">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-            <path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.7 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z"/>
-            <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.6l3.7 2.9c2.2-2 3.7-5 3.7-8.7z"/>
-            <path fill="#FBBC05" d="M5.3 14.8c-.2-.8-.4-1.6-.4-2.5s.2-1.7.4-2.5L1.6 7C.6 9 0 11.2 0 13.5s.6 4.5 1.6 6.5l3.7-2.9z"/>
-            <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3.1 0-5.8-2.1-6.7-5l-3.7 2.9C3.5 21.4 7.4 24 12 24z"/>
-          </svg>
-          <span>Continue with Google (OAuth 2.0)</span>
-        </button>
+        <div class="auth-mode-tabs" role="tablist" aria-label="Reporter authentication mode">
+          <button type="button" class="auth-mode-tab active" data-reporter-mode="login">Sign In</button>
+          <button type="button" class="auth-mode-tab" data-reporter-mode="register">Create Account</button>
+        </div>
+
+        <form id="reporter-login-form" class="auth-form">
+          <div class="form-group">
+            <label for="reporter-login-email">Email Address</label>
+            <input
+              id="reporter-login-email"
+              name="email"
+              type="email"
+              required
+              autocomplete="username"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              placeholder="citizen@example.com"
+            />
+          </div>
+          <div class="form-group">
+            <label for="reporter-login-password">Password</label>
+            <div class="password-input-wrap">
+              <input
+                id="reporter-login-password"
+                name="password"
+                type="password"
+                required
+                autocomplete="current-password"
+                enterkeyhint="done"
+                placeholder="Enter your password"
+              />
+              <button
+                type="button"
+                class="pw-toggle-btn"
+                data-toggle-password="reporter-login-password"
+                aria-pressed="false"
+                aria-label="Show password"
+              >Show</button>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-full" id="reporter-login-submit">
+            Sign In as Reporter
+          </button>
+        </form>
+
+        <form id="reporter-register-form" class="auth-form hidden">
+          <div class="form-group">
+            <label for="reporter-reg-name">Full Name</label>
+            <input
+              id="reporter-reg-name"
+              name="name"
+              type="text"
+              required
+              minlength="2"
+              maxlength="100"
+              autocomplete="name"
+              enterkeyhint="next"
+              placeholder="Jane Citizen"
+            />
+          </div>
+          <div class="form-row two-col">
+            <div class="form-group">
+              <label for="reporter-reg-email">Email Address</label>
+              <input
+                id="reporter-reg-email"
+                name="email"
+                type="email"
+                required
+                autocomplete="username"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                enterkeyhint="next"
+                placeholder="jane@example.com"
+              />
+            </div>
+            <div class="form-group">
+              <label for="reporter-reg-phone">Phone (optional)</label>
+              <input
+                id="reporter-reg-phone"
+                name="phone"
+                type="tel"
+                maxlength="30"
+                autocomplete="tel"
+                enterkeyhint="next"
+                placeholder="212-555-0150"
+              />
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="reporter-reg-password">Password (minimum 8 characters)</label>
+            <div class="password-input-wrap">
+              <input
+                id="reporter-reg-password"
+                name="password"
+                type="password"
+                required
+                minlength="8"
+                autocomplete="new-password"
+                enterkeyhint="done"
+                placeholder="Create a strong password"
+              />
+              <button
+                type="button"
+                class="pw-toggle-btn"
+                data-toggle-password="reporter-reg-password"
+                aria-pressed="false"
+                aria-label="Show password"
+              >Show</button>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-full" id="reporter-register-submit">
+            Create Reporter Account
+          </button>
+        </form>
+
+        <div id="google-oauth-wrap" class="hidden">
+          <div class="divider-or"><span>or</span></div>
+          <button id="google-oauth-btn" type="button" class="btn-google">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.7 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z"/>
+              <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.6l3.7 2.9c2.2-2 3.7-5 3.7-8.7z"/>
+              <path fill="#FBBC05" d="M5.3 14.8c-.2-.8-.4-1.6-.4-2.5s.2-1.7.4-2.5L1.6 7C.6 9 0 11.2 0 13.5s.6 4.5 1.6 6.5l3.7-2.9z"/>
+              <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3.1 0-5.8-2.1-6.7-5l-3.7 2.9C3.5 21.4 7.4 24 12 24z"/>
+            </svg>
+            <span>Continue with Google</span>
+          </button>
+        </div>
       </div>
 
-      <!-- Coordinator / Responder Auth Section (Passport Local Strategy) -->
+      <!-- Coordinator / Responder Auth Section -->
       <div id="auth-privileged-panel" class="auth-role-panel hidden">
         <div class="privileged-notice">
-          <strong>Provisioned Credentials Only (<code>passport-local</code>):</strong>
-          Coordinator and Responder accounts are provisioned by an administrator/coordinator and authenticate via <code>POST /api/auth/login</code>.
+          <strong>Authorized Personnel Only:</strong>
+          Coordinator and Responder accounts are provisioned by Command Administrators.
         </div>
 
         <form id="local-auth-form" class="auth-form">
           <div class="form-group">
             <label for="local-email">Command Email</label>
-            <input id="local-email" type="email" required placeholder="Enter provisioned email" autocomplete="username" />
+            <input
+              id="local-email"
+              name="email"
+              type="email"
+              required
+              autocomplete="username"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              placeholder="Enter provisioned email"
+            />
           </div>
           <div class="form-group">
             <label for="local-password">Password</label>
-            <input id="local-password" type="password" required placeholder="Enter password" autocomplete="current-password" />
+            <div class="password-input-wrap">
+              <input
+                id="local-password"
+                name="password"
+                type="password"
+                required
+                autocomplete="current-password"
+                enterkeyhint="done"
+                placeholder="Enter password"
+              />
+              <button
+                type="button"
+                class="pw-toggle-btn"
+                data-toggle-password="local-password"
+                aria-pressed="false"
+                aria-label="Show password"
+              >Show</button>
+            </div>
           </div>
 
           <button type="submit" class="btn btn-primary btn-full" id="local-submit-btn">
-            Sign In via Passport Local
+            Sign In
           </button>
         </form>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- Generic Operational Action / Detail / Edit Modal -->
-  <div id="ops-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ops-modal-title">
+  <dialog id="ops-modal" class="modal-dialog modal-dialog-lg" closedby="any" aria-labelledby="ops-modal-title">
     <div class="modal-card modal-card-lg">
       <button id="close-ops-modal" type="button" class="modal-close" aria-label="Close modal">&times;</button>
       <div class="modal-header">
-        <span id="ops-modal-tag" class="mono-tag">OPERATION</span>
+        <span id="ops-modal-tag" class="mono-tag">ACTION</span>
         <h2 id="ops-modal-title">Details</h2>
       </div>
-      <div id="ops-modal-error" class="form-error-box hidden"></div>
+      <div id="ops-modal-error" class="form-error-box hidden" aria-live="polite"></div>
       <div id="ops-modal-body"></div>
     </div>
-  </div>
+  </dialog>
 
   <script src="/script_opsny.js"></script>
 </body>

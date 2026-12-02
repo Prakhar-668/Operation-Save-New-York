@@ -40,10 +40,12 @@ const getEnv = () => {
     throw new Error('Missing required environment variable: SESSION_SECRET');
   }
 
-  const googleClientId = process.env.GOOGLE_CLIENT_ID || '';
-  const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET || '';
+  const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  const googleClientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
   const googleCallbackUrl =
     process.env.GOOGLE_CALLBACK_URL || `http://localhost:${port}/api/auth/google/callback`;
+  const isPlaceholderGoogleCred = (val) =>
+    !val || val.startsWith('your_') || val === 'mock-client-id' || val === 'mock-client-secret';
 
   return {
     NODE_ENV: nodeEnv,
@@ -57,7 +59,8 @@ const getEnv = () => {
     GOOGLE_CLIENT_ID: googleClientId,
     GOOGLE_CLIENT_SECRET: googleClientSecret,
     GOOGLE_CALLBACK_URL: googleCallbackUrl,
-    IS_GOOGLE_OAUTH_CONFIGURED: Boolean(googleClientId && googleClientSecret),
+    IS_GOOGLE_OAUTH_CONFIGURED:
+      !isPlaceholderGoogleCred(googleClientId) && !isPlaceholderGoogleCred(googleClientSecret),
   };
 };
 

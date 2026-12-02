@@ -200,6 +200,10 @@ const updateTeamStatus = asyncHandler(async (req, res) => {
   }
 
   const { status } = req.body;
+  if (!team.isActive && status !== TEAM_STATUS.OFFLINE) {
+    throw new AppError('Inactive teams can only be set to Offline status', 400);
+  }
+
   if (status === TEAM_STATUS.OFFLINE && team.assignedIncidents.length > 0) {
     throw new AppError('Cannot mark team Offline while it has active assigned incidents', 409);
   }

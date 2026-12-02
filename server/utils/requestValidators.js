@@ -22,6 +22,25 @@ const validateLocalLogin = (req) => {
   return errors;
 };
 
+const validateRegisterReporter = (req) => {
+  const errors = [];
+  const { name, email, password, profile } = req.body;
+
+  if (!isNonEmptyString(name, { min: 2, max: 100 })) {
+    errors.push('Name is required and must be between 2 and 100 characters');
+  }
+  if (!isValidEmail(email)) {
+    errors.push('A valid email address is required');
+  }
+  if (typeof password !== 'string' || password.length < 8) {
+    errors.push('Password is required and must be at least 8 characters long');
+  }
+  if (profile !== undefined && (typeof profile !== 'object' || profile === null || Array.isArray(profile))) {
+    errors.push('Profile must be an object');
+  }
+  return errors;
+};
+
 const validateCreateUser = (req) => {
   const errors = [];
   const { name, email, password, role, team } = req.body;
@@ -41,6 +60,9 @@ const validateCreateUser = (req) => {
   if (team !== undefined && team !== null && team !== '' && !isValidObjectId(team)) {
     errors.push('Team must be a valid ObjectId');
   }
+  if (req.body.profile !== undefined && (typeof req.body.profile !== 'object' || req.body.profile === null || Array.isArray(req.body.profile))) {
+    errors.push('Profile must be an object');
+  }
   return errors;
 };
 
@@ -59,6 +81,9 @@ const validateUpdateUser = (req) => {
   }
   if (isActive !== undefined && typeof isActive !== 'boolean') {
     errors.push('isActive must be a boolean');
+  }
+  if (req.body.profile !== undefined && (typeof req.body.profile !== 'object' || req.body.profile === null || Array.isArray(req.body.profile))) {
+    errors.push('Profile must be an object');
   }
   return errors;
 };
@@ -96,8 +121,8 @@ const validateLocationFields = (location, { requireAddress }) => {
     errors.push('Location landmark must be a string');
   }
 
-  if (location.coordinates !== undefined) {
-    if (typeof location.coordinates !== 'object' || location.coordinates === null) {
+  if (location.coordinates !== undefined && location.coordinates !== null) {
+    if (typeof location.coordinates !== 'object' || Array.isArray(location.coordinates)) {
       errors.push('Location coordinates must be an object');
     } else {
       const { lat, lng } = location.coordinates;
@@ -183,6 +208,9 @@ const validateDispatchIncident = (req) => {
   if (!isValidObjectId(req.body.teamId)) {
     errors.push('A valid teamId is required');
   }
+  if (req.body.notes !== undefined && typeof req.body.notes !== 'string') {
+    errors.push('Dispatch notes must be a string');
+  }
   return errors;
 };
 
@@ -190,6 +218,9 @@ const validateIncidentStatusUpdate = (req) => {
   const errors = [];
   if (!INCIDENT_STATUS_VALUES.includes(req.body.status)) {
     errors.push(`Status must be one of: ${INCIDENT_STATUS_VALUES.join(', ')}`);
+  }
+  if (req.body.note !== undefined && typeof req.body.note !== 'string') {
+    errors.push('Progress note must be a string');
   }
   return errors;
 };
@@ -233,6 +264,9 @@ const validateUpdateTeam = (req) => {
   if (isActive !== undefined && typeof isActive !== 'boolean') {
     errors.push('isActive must be a boolean');
   }
+  if (req.body.profile !== undefined && (typeof req.body.profile !== 'object' || req.body.profile === null || Array.isArray(req.body.profile))) {
+    errors.push('Profile must be an object');
+  }
   return errors;
 };
 
@@ -252,6 +286,9 @@ const validateCreateAssignment = (req) => {
   if (!isValidObjectId(req.body.teamId)) {
     errors.push('A valid teamId is required');
   }
+  if (req.body.notes !== undefined && typeof req.body.notes !== 'string') {
+    errors.push('Assignment notes must be a string');
+  }
   return errors;
 };
 
@@ -260,11 +297,15 @@ const validateUpdateAssignmentStatus = (req) => {
   if (!ASSIGNMENT_STATUS_VALUES.includes(req.body.status)) {
     errors.push(`Status must be one of: ${ASSIGNMENT_STATUS_VALUES.join(', ')}`);
   }
+  if (req.body.notes !== undefined && typeof req.body.notes !== 'string') {
+    errors.push('Assignment notes must be a string');
+  }
   return errors;
 };
 
 module.exports = {
   validateLocalLogin,
+  validateRegisterReporter,
   validateCreateUser,
   validateUpdateUser,
   validateChangePassword,

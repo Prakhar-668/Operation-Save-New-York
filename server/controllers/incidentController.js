@@ -24,7 +24,9 @@ const sanitizeLocationInput = (locationInput) => {
   if (!locationInput || typeof locationInput !== 'object') return undefined;
 
   const location = pickFields(locationInput, ['address', 'borough', 'landmark']);
-  if (locationInput.coordinates && typeof locationInput.coordinates === 'object') {
+  if (locationInput.coordinates === null) {
+    location.coordinates = null;
+  } else if (locationInput.coordinates && typeof locationInput.coordinates === 'object') {
     const coords = {};
     if (locationInput.coordinates.lat !== undefined) {
       coords.lat = Number(locationInput.coordinates.lat);
@@ -234,10 +236,14 @@ const updateIncident = asyncHandler(async (req, res) => {
 
   if (req.body.location) {
     const sanitizedLoc = sanitizeLocationInput(req.body.location);
-    incident.location = {
+    const mergedLoc = {
       ...(incident.location ? incident.location.toObject() : {}),
       ...sanitizedLoc,
     };
+    if (sanitizedLoc.coordinates === null) {
+      delete mergedLoc.coordinates;
+    }
+    incident.location = mergedLoc;
   }
 
   if (req.user.role === ROLES.COORDINATOR && req.body.verificationNotes !== undefined) {

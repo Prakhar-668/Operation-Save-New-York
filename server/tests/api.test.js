@@ -220,6 +220,89 @@ describe('Operation: Save New York Backend Integration Tests', () => {
     assert.equal(res.body.success, false);
   });
 
+  it('supports Reporter self-registration, prevents role escalation, and allows registered Reporter local login', async () => {
+    const regClient = new TestClient(baseUrl);
+
+    // Rejects attempts to self-assign Coordinator or Responder role
+    const escAttempt = await regClient.request('/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Sneaky Escalator',
+        email: 'sneaky@example.com',
+        password: TEST_PASSWORD,
+        role: ROLES.COORDINATOR,
+      },
+    });
+    assert.equal(escAttempt.status, 403);
+
+    // Registers a new Reporter and establishes an authenticated session
+    const regRes = await regClient.request('/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Alice Citizen',
+        email: 'alice.citizen@example.com',
+        password: TEST_PASSWORD,
+        profile: { phone: '212-555-0188' },
+      },
+    });
+    assert.equal(regRes.status, 201);
+    assert.equal(regRes.body.data.user.role, ROLES.REPORTER);
+    assert.equal(regRes.body.data.user.authProvider, AUTH_PROVIDERS.LOCAL);
+    assert.equal(regRes.body.data.user.password, undefined);
+    assert.ok(regClient.cookie.startsWith('osny.sid='));
+
+    // Duplicate registration returns 409
+    const dupReg = await new TestClient(baseUrl).request('/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Alice Duplicate',
+        email: 'alice.citizen@example.com',
+        password: TEST_PASSWORD,
+      },
+    });
+    assert.equal(dupReg.status, 409);
+
+    // Registered Reporter can call /api/auth/me and create/update/clear coordinates on an incident
+    const meRes = await regClient.request('/api/auth/me');
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.body.data.user.email, 'alice.citizen@example.com');
+
+    const incRes = await regClient.request('/api/incidents', {
+      method: 'POST',
+      body: {
+        title: 'Streetlight Outage on Broadway',
+        description: 'Multiple streetlights out near intersection creating hazard.',
+        category: 'Infrastructure',
+        location: {
+          address: '1500 Broadway, New York, NY',
+          borough: 'Manhattan',
+          coordinates: { lat: 40.757, lng: -73.986 },
+        },
+      },
+    });
+    assert.equal(incRes.status, 201);
+    const createdIncId = incRes.body.data.incident._id;
+
+    // Clearing coordinates with null removes them cleanly
+    const clearCoordsRes = await regClient.request(`/api/incidents/${createdIncId}`, {
+      method: 'PATCH',
+      body: { location: { address: '1500 Broadway, New York, NY', borough: 'Manhattan', coordinates: null } },
+    });
+    assert.equal(clearCoordsRes.status, 200);
+    assert.equal(clearCoordsRes.body.data.incident.location.coordinates, undefined);
+
+    // Log out and log back in via POST /api/auth/login
+    const outRes = await regClient.request('/api/auth/logout', { method: 'POST' });
+    assert.equal(outRes.status, 200);
+
+    const loginBack = await regClient.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'alice.citizen@example.com', password: TEST_PASSWORD },
+    });
+    assert.equal(loginBack.status, 200);
+    assert.equal(loginBack.body.data.user.role, ROLES.REPORTER);
+  });
+
   it('handles local login, session persistence in MongoDB, session regeneration, and logout', async () => {
     const client = new TestClient(baseUrl);
 
@@ -714,7 +797,28 @@ describe('Operation: Save New York Backend Integration Tests', () => {
       body: { name: 'Temp Utility Crew', teamType: 'Utility' },
     });
     assert.equal(tempTeam.status, 201);
-    const delTempTeam = await coordClient.request(`/api/teams/${tempTeam.body.data.team._id}`, {
+    const tempTeamId = tempTeam.body.data.team._id;
+
+    // Inactive team cannot be set to Available status
+    const deactTeam = await coordClient.request(`/api/teams/${tempTeamId}`, {
+      method: 'PATCH',
+      body: { isActive: false },
+    });
+    assert.equal(deactTeam.status, 200);
+    const badStatusOnInactive = await coordClient.request(`/api/teams/${tempTeamId}/status`, {
+      method: 'PATCH',
+      body: { status: TEAM_STATUS.AVAILABLE },
+    });
+    assert.equal(badStatusOnInactive.status, 400);
+
+    // Coordinator cannot promote a Reporter account to Coordinator
+    const badPromote = await coordClient.request(`/api/users/${reporterUser._id}`, {
+      method: 'PATCH',
+      body: { role: ROLES.COORDINATOR },
+    });
+    assert.equal(badPromote.status, 400);
+
+    const delTempTeam = await coordClient.request(`/api/teams/${tempTeamId}`, {
       method: 'DELETE',
     });
     assert.equal(delTempTeam.status, 200);

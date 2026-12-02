@@ -5,15 +5,15 @@ const Team = require('../models/Team');
 const { ROLES, AUTH_PROVIDERS, TEAM_STATUS } = require('../utils/constants');
 
 const seed = async () => {
+  const env = getEnv();
   const seedPassword = process.env.SEED_PASSWORD;
   if (!seedPassword || seedPassword.length < 8) {
     console.error(
-      'Please provide SEED_PASSWORD (minimum 8 characters) in environment variables before running seed.'
+      'Please provide SEED_PASSWORD (minimum 8 characters) in server/.env or environment variables before running seed.'
     );
     process.exit(1);
   }
 
-  const env = getEnv();
   await connectDB(env.MONGODB_URI);
 
   try {
@@ -36,9 +36,9 @@ const seed = async () => {
       console.log('Coordinator already exists:', coordinator.email);
     }
 
-    let responder = await User.findOne({ email: 'responder.alpha@osny.gov' });
-    if (!responder) {
-      responder = await User.create({
+    let responderAlpha = await User.findOne({ email: 'responder.alpha@osny.gov' });
+    if (!responderAlpha) {
+      responderAlpha = await User.create({
         name: 'Unit Alpha Responder',
         email: 'responder.alpha@osny.gov',
         password: seedPassword,
@@ -50,17 +50,54 @@ const seed = async () => {
           phone: '212-555-0101',
         },
       });
-      console.log('Created Responder:', responder.email);
+      console.log('Created Responder:', responderAlpha.email);
     } else {
-      console.log('Responder already exists:', responder.email);
+      console.log('Responder already exists:', responderAlpha.email);
     }
 
-    let team = await Team.findOne({ name: 'Manhattan Rescue Unit 1' });
-    if (!team) {
-      team = await Team.create({
+    let responderBravo = await User.findOne({ email: 'responder.bravo@osny.gov' });
+    if (!responderBravo) {
+      responderBravo = await User.create({
+        name: 'Unit Bravo Responder',
+        email: 'responder.bravo@osny.gov',
+        password: seedPassword,
+        role: ROLES.RESPONDER,
+        authProvider: AUTH_PROVIDERS.LOCAL,
+        profile: {
+          badgeNumber: 'RESP-202',
+          department: 'FDNY Engine 7',
+          phone: '718-555-0102',
+        },
+      });
+      console.log('Created Responder:', responderBravo.email);
+    } else {
+      console.log('Responder already exists:', responderBravo.email);
+    }
+
+    let reporter = await User.findOne({ email: 'reporter@osny.gov' });
+    if (!reporter) {
+      reporter = await User.create({
+        name: 'NYC Citizen Reporter',
+        email: 'reporter@osny.gov',
+        password: seedPassword,
+        role: ROLES.REPORTER,
+        authProvider: AUTH_PROVIDERS.LOCAL,
+        profile: {
+          phone: '212-555-0150',
+          address: 'Manhattan, New York, NY',
+        },
+      });
+      console.log('Created Reporter:', reporter.email);
+    } else {
+      console.log('Reporter already exists:', reporter.email);
+    }
+
+    let teamAlpha = await Team.findOne({ name: 'Manhattan Rescue Unit 1' });
+    if (!teamAlpha) {
+      teamAlpha = await Team.create({
         name: 'Manhattan Rescue Unit 1',
         teamType: 'Rescue',
-        members: [responder._id],
+        members: [responderAlpha._id],
         status: TEAM_STATUS.AVAILABLE,
         contactInfo: {
           phone: '212-555-0199',
@@ -68,11 +105,31 @@ const seed = async () => {
         },
         baseLocation: 'Midtown Manhattan Station 1',
       });
-      responder.team = team._id;
-      await responder.save();
-      console.log('Created Team:', team.name);
+      responderAlpha.team = teamAlpha._id;
+      await responderAlpha.save();
+      console.log('Created Team:', teamAlpha.name);
     } else {
-      console.log('Team already exists:', team.name);
+      console.log('Team already exists:', teamAlpha.name);
+    }
+
+    let teamBravo = await Team.findOne({ name: 'Brooklyn Fire Engine 7' });
+    if (!teamBravo) {
+      teamBravo = await Team.create({
+        name: 'Brooklyn Fire Engine 7',
+        teamType: 'Fire',
+        members: [responderBravo._id],
+        status: TEAM_STATUS.AVAILABLE,
+        contactInfo: {
+          phone: '718-555-0198',
+          radioChannel: 'TAC-2',
+        },
+        baseLocation: 'Downtown Brooklyn Station 7',
+      });
+      responderBravo.team = teamBravo._id;
+      await responderBravo.save();
+      console.log('Created Team:', teamBravo.name);
+    } else {
+      console.log('Team already exists:', teamBravo.name);
     }
 
     console.log('Database seeding completed.');

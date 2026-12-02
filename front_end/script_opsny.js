@@ -28,6 +28,7 @@
     coordSubTab: 'incidents',
     respSubTab: 'incidents',
     modalRole: 'Reporter',
+    reporterAuthMode: 'login',
 
     incidents: [],
     incidentsMeta: { page: 1, limit: 20, total: 0, totalPages: 1 },
@@ -204,6 +205,7 @@
         res.status === 401 &&
         state.currentUser &&
         !path.startsWith('/api/auth/login') &&
+        !path.startsWith('/api/auth/register') &&
         path !== '/api/users/me/password'
       ) {
         handleSessionExpired();
@@ -490,8 +492,7 @@
   function startPolling() {
     stopPolling();
     state.pollTimer = setInterval(() => {
-      const modalOpen =
-        !$('#auth-modal').classList.contains('hidden') || !$('#ops-modal').classList.contains('hidden');
+      const modalOpen = Boolean($('#auth-modal')?.open || $('#ops-modal')?.open);
       const activeEl = document.activeElement;
       const editingWorkspaceForm =
         activeEl &&
@@ -537,11 +538,13 @@
 
   function renderKPIs() {
     if (!state.currentUser) {
+      $('#kpi-active-label').textContent = 'Active Incidents';
+      $('#kpi-teams-label').textContent = 'Teams Available';
       $('#kpi-active').textContent = '--';
       $('#kpi-severe').textContent = '--';
       $('#kpi-teams').textContent = '--';
       $('#kpi-resolved').textContent = '--';
-      $('#usa-severe-count').textContent = 'Sign in required';
+      $('#usa-severe-count').textContent = 'Sign in to view';
       $('#teams-available-badge').textContent = '--';
       return;
     }
@@ -553,17 +556,25 @@
     ).length;
     const resolvedCount = list.filter((i) => i.status === 'Resolved').length;
 
-    $('#kpi-active').textContent = String(activeCount);
     $('#kpi-severe').textContent = String(severeCount);
     $('#kpi-resolved').textContent = String(resolvedCount);
     $('#usa-severe-count').textContent = `${severeCount} Active`;
 
     if (state.currentUser.role === 'Reporter') {
-      $('#kpi-teams').textContent = 'RBAC';
-      $('#teams-available-badge').textContent = 'Restricted';
+      const inProgressCount = list.filter((i) =>
+        ['Dispatched', 'In Progress'].includes(i.status)
+      ).length;
+      $('#kpi-active-label').textContent = 'My Active Reports';
+      $('#kpi-active').textContent = String(activeCount);
+      $('#kpi-teams-label').textContent = 'In Progress';
+      $('#kpi-teams').textContent = String(inProgressCount);
+      $('#teams-available-badge').textContent = '--';
     } else {
       const activeTeams = state.allTeams.filter((t) => t.isActive !== false);
       const freeTeams = activeTeams.filter((t) => t.status === 'Available').length;
+      $('#kpi-active-label').textContent = 'Active Incidents';
+      $('#kpi-active').textContent = String(activeCount);
+      $('#kpi-teams-label').textContent = 'Teams Available';
       $('#kpi-teams').textContent = `${freeTeams} / ${activeTeams.length}`;
       $('#teams-available-badge').textContent = `${freeTeams} Free`;
     }
@@ -571,12 +582,19 @@
 
   function renderAuthHeader() {
     const heroAuthBtn = $('#hero-auth-btn');
+    const navTeamsLink = $('#nav-teams-link');
+    const canViewTeams =
+      state.currentUser && ['Coordinator', 'Responder'].includes(state.currentUser.role);
+    if (navTeamsLink) {
+      navTeamsLink.classList.toggle('hidden', !canViewTeams);
+    }
+
     if (state.currentUser) {
       $('#auth-logged-out').classList.add('hidden');
       $('#auth-logged-in').classList.remove('hidden');
       $('#user-display-name').textContent = state.currentUser.name || 'User';
       $('#user-auth-method').textContent =
-        state.currentUser.authProvider === 'google' ? 'Google OAuth 2.0' : 'Local Strategy';
+        state.currentUser.authProvider === 'google' ? 'Google Sign-In' : 'Email & Password';
 
       const pill = $('#user-role-pill');
       pill.textContent = state.currentUser.role;
@@ -590,9 +608,9 @@
       $('#auth-logged-in').classList.add('hidden');
       $('#tab-profile-desk').classList.add('hidden');
       const syncLabel = $('#last-sync-label');
-      if (syncLabel) syncLabel.textContent = 'Awaiting session';
+      if (syncLabel) syncLabel.textContent = '';
       if (heroAuthBtn) {
-        heroAuthBtn.textContent = 'Reporter Google Sign-In';
+        heroAuthBtn.textContent = 'Sign In / Register';
       }
     }
   }
@@ -659,15 +677,16 @@
 
     if (!inc || !state.currentUser) {
       $('#track-id').textContent = '--';
+      $('#track-id').removeAttribute('title');
       $('#track-severity-badge').textContent = 'SEVERITY: --';
       $('#track-severity-badge').className = 'priority-badge priority-low';
       $('#track-priority-badge').textContent = 'PRIORITY: --';
       $('#track-priority-badge').className = 'priority-badge priority-unassigned';
       $('#track-category-badge').textContent = '--';
-      $('#track-title').textContent = state.currentUser ? 'No Incident Selected' : 'Authentication Required';
+      $('#track-title').textContent = state.currentUser ? 'No Incident Selected' : 'Sign In Required';
       $('#track-location').textContent = state.currentUser
         ? 'Select an incident from the feed or submit a new report.'
-        : 'Sign in with Google OAuth (Reporter) or Local Strategy (Coordinator / Responder).';
+        : 'Sign in or register as a Reporter to view and track live incident activity.';
       $('#track-description').textContent = '';
       $('#track-status-value').textContent = '--';
       $('#track-time-sub').textContent = 'Awaiting selection';
@@ -684,7 +703,8 @@
     }
 
     const stageIdx = Math.max(0, STAGES.indexOf(inc.status));
-    $('#track-id').textContent = `${shortId(inc._id)} (${inc._id})`;
+    $('#track-id').textContent = shortId(inc._id);
+    $('#track-id').title = inc._id;
 
     const sevBadge = $('#track-severity-badge');
     sevBadge.textContent = `SEVERITY: ${inc.severity}`;
@@ -900,23 +920,21 @@
 
   function renderTeamsPanel() {
     const container = $('#teams-list');
+    const teamsPanel = $('#teams-panel');
+    const commandGrid = $('#command-grid');
+    const canViewTeams =
+      state.currentUser && ['Coordinator', 'Responder'].includes(state.currentUser.role);
 
-    if (!state.currentUser) {
-      container.innerHTML = `<div class="empty-state-box">Sign in as Coordinator or Responder to inspect live response teams.</div>`;
-      return;
-    }
+    if (teamsPanel) teamsPanel.classList.toggle('hidden', !canViewTeams);
+    if (commandGrid) commandGrid.classList.toggle('two-col-grid', !canViewTeams);
 
-    if (state.currentUser.role === 'Reporter') {
-      container.innerHTML = `
-        <div class="empty-state-box">
-          Team fleet directory is restricted to Coordinators and Responders. Your incident tracker displays the assigned team once dispatched.
-        </div>
-      `;
+    if (!canViewTeams) {
+      container.innerHTML = '';
       return;
     }
 
     if (state.allTeams.length === 0) {
-      container.innerHTML = `<div class="empty-state-box">No response teams found in database.</div>`;
+      container.innerHTML = `<div class="empty-state-box">No response teams created yet.</div>`;
       return;
     }
 
@@ -979,7 +997,7 @@
     });
     submitBtn.textContent = isReporter
       ? 'Submit Emergency Incident'
-      : 'Reporter Sign-In Required (Google OAuth)';
+      : 'Sign In as Reporter to Submit';
 
     if (!isReporter) {
       ownList.innerHTML = '';
@@ -1452,7 +1470,7 @@
       $('#self-name').value = user.name || '';
       $('#self-email').value = user.email || '';
       $('#self-role').value = user.role || '';
-      $('#self-provider').value = user.authProvider === 'google' ? 'Google OAuth 2.0' : 'Local Strategy';
+      $('#self-provider').value = user.authProvider === 'google' ? 'Google Sign-In' : 'Email & Password';
       $('#self-phone').value = user.profile?.phone || '';
       $('#self-badge').value = user.profile?.badgeNumber || '';
       $('#self-department').value = user.profile?.department || '';
@@ -1466,8 +1484,24 @@
   }
 
   function renderWorkspaceTabs() {
+    const currentRole = state.currentUser?.role || null;
+    if (
+      currentRole &&
+      state.workspaceRole !== 'Profile' &&
+      state.workspaceRole !== currentRole
+    ) {
+      state.workspaceRole = currentRole;
+    }
+
     $$('.role-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.workspaceRole === state.workspaceRole);
+      const tabRole = btn.dataset.workspaceRole;
+      if (currentRole) {
+        const visible = tabRole === currentRole || tabRole === 'Profile';
+        btn.classList.toggle('hidden', !visible);
+      } else {
+        btn.classList.toggle('hidden', tabRole === 'Profile');
+      }
+      btn.classList.toggle('active', tabRole === state.workspaceRole);
     });
     $$('.desk-panel').forEach((panel) => {
       panel.classList.toggle('active', panel.id === `desk-${state.workspaceRole}`);
@@ -1484,16 +1518,14 @@
       if (isAuthorizedDesk) {
         noticeText.innerHTML = `Signed in as <strong>${escapeHtml(
           state.currentUser.name
-        )}</strong> (${escapeHtml(role)} via ${escapeHtml(
-          state.currentUser.authProvider === 'google' ? 'Google OAuth 2.0' : 'Local Strategy'
-        )}).`;
+        )}</strong> (${escapeHtml(role)}).`;
         noticeCta.classList.add('hidden');
       } else {
         noticeText.innerHTML = `Signed in as <strong>${escapeHtml(
           role
         )}</strong>. Actions inside <strong>${escapeHtml(
           state.workspaceRole
-        )} Desk</strong> require a ${escapeHtml(state.workspaceRole)} session.`;
+        )} Desk</strong> require a ${escapeHtml(state.workspaceRole)} account.`;
         noticeCta.dataset.openAuth = state.workspaceRole;
         noticeCta.textContent = `Switch to ${state.workspaceRole}`;
         noticeCta.classList.remove('hidden');
@@ -1501,36 +1533,52 @@
     } else {
       noticeText.innerHTML = `Viewing <strong>${escapeHtml(
         state.workspaceRole
-      )} Desk</strong>. Sign in via Passport.js to interact with live backend data.`;
+      )} Desk</strong>. Sign in or register to submit and manage incidents.`;
       noticeCta.dataset.openAuth = state.workspaceRole === 'Profile' ? 'Reporter' : state.workspaceRole;
       noticeCta.textContent = 'Sign In Now';
       noticeCta.classList.remove('hidden');
     }
 
-    // Show honest empty notice on Coordinator / Responder panels when user doesn't hold that role
-    if (state.currentUser?.role !== 'Coordinator') {
+    if (currentRole !== 'Coordinator') {
       const coordBody = $('#coordinator-table-body');
       if (coordBody) {
-        coordBody.innerHTML = `<tr><td colspan="5" class="muted-text">Sign in as a Coordinator (Passport Local Strategy) to triage and manage incidents.</td></tr>`;
+        coordBody.innerHTML = `<tr><td colspan="5" class="muted-text">Sign in as a Coordinator to triage and manage incidents.</td></tr>`;
       }
+      const teamsBody = $('#coord-teams-table-body');
+      if (teamsBody) teamsBody.innerHTML = '';
+      const assignBody = $('#coord-assignments-table-body');
+      if (assignBody) assignBody.innerHTML = '';
+      const usersBody = $('#coord-users-table-body');
+      if (usersBody) usersBody.innerHTML = '';
+      const membersBox = $('#create-team-members-box');
+      if (membersBox) membersBox.innerHTML = '';
+      const assignIncSel = $('#assign-incident-select');
+      if (assignIncSel) assignIncSel.innerHTML = '';
+      const assignTeamSel = $('#assign-team-select');
+      if (assignTeamSel) assignTeamSel.innerHTML = '';
+      const newUserTeamSel = $('#new-user-team');
+      if (newUserTeamSel) newUserTeamSel.innerHTML = '<option value="">Unassigned</option>';
     }
-    if (state.currentUser?.role !== 'Responder') {
+    if (currentRole !== 'Responder') {
       const respGrid = $('#responder-cards-grid');
       if (respGrid) {
-        respGrid.innerHTML = `<div class="empty-state-box">Sign in as a Responder (Passport Local Strategy) to view team dispatches and update status.</div>`;
+        respGrid.innerHTML = `<div class="empty-state-box">Sign in as a Responder to view team dispatches and update field status.</div>`;
       }
+      const respAssignBody = $('#resp-assignments-table-body');
+      if (respAssignBody) respAssignBody.innerHTML = '';
+      const respTeamsGrid = $('#resp-teams-grid');
+      if (respTeamsGrid) respTeamsGrid.innerHTML = '';
     }
   }
 
   function renderAnalytics() {
     const list = state.overviewIncidents;
     if (!state.currentUser || list.length === 0) {
-      $('#priority-bars').innerHTML = `<p class="muted-text">${
-        state.currentUser ? 'No incident records available yet.' : 'Sign in to view live incident analytics.'
-      }</p>`;
-      $('#borough-bars').innerHTML = `<p class="muted-text">${
-        state.currentUser ? 'No borough data available yet.' : 'Sign in to view borough distribution.'
-      }</p>`;
+      const msg = state.currentUser ? 'No incident records available yet.' : 'Sign in to view live incident analytics.';
+      $('#priority-bars').innerHTML = `<p class="muted-text">${msg}</p>`;
+      $('#borough-bars').innerHTML = `<p class="muted-text">${msg}</p>`;
+      const catBars = $('#category-bars');
+      if (catBars) catBars.innerHTML = `<p class="muted-text">${msg}</p>`;
       return;
     }
 
@@ -1588,6 +1636,25 @@
         </div>
       `;
     }).join('');
+
+    const catBars = $('#category-bars');
+    if (catBars) {
+      catBars.innerHTML = CATEGORIES.map((cat) => {
+        const count = list.filter((i) => i.category === cat).length;
+        const pct = Math.round((count / total) * 100);
+        return `
+          <div>
+            <div class="bar-row-top">
+              <span>${escapeHtml(cat)}</span>
+              <strong>${count} (${pct}%)</strong>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill" style="width:${pct}%; background:#3b82f6;"></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
   }
 
   function renderAll() {
@@ -1607,7 +1674,7 @@
   }
 
   // =========================================================
-  // Auth Modal Controller
+  // Auth Modal Controller (Native <dialog>)
   // =========================================================
 
   function updateAuthModalView() {
@@ -1619,33 +1686,47 @@
     $('#auth-reporter-panel').classList.toggle('hidden', !isReporter);
     $('#auth-privileged-panel').classList.toggle('hidden', isReporter);
 
-    const oauthNote = $('#google-oauth-status-note');
     if (isReporter) {
-      if (!state.googleOAuthConfigured) {
-        oauthNote.innerHTML =
-          '<strong>Google OAuth Unavailable:</strong> Server environment does not have <code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code> configured (returns <code>503</code>).';
-        oauthNote.classList.remove('hidden');
-      } else {
-        oauthNote.classList.add('hidden');
+      const isReg = state.reporterAuthMode === 'register';
+      $$('[data-reporter-mode]').forEach((tab) => {
+        tab.classList.toggle('active', tab.dataset.reporterMode === state.reporterAuthMode);
+      });
+      $('#reporter-login-form').classList.toggle('hidden', isReg);
+      $('#reporter-register-form').classList.toggle('hidden', !isReg);
+      $('#auth-modal-title').textContent = isReg
+        ? 'Create Citizen Reporter Account'
+        : 'Sign In to Operation: Save New York';
+
+      const googleWrap = $('#google-oauth-wrap');
+      if (googleWrap) {
+        googleWrap.classList.toggle('hidden', !state.googleOAuthConfigured);
       }
     } else {
-      $('#local-submit-btn').textContent = `Sign In as ${state.modalRole} (Passport Local)`;
+      $('#auth-modal-title').textContent = `${state.modalRole} Sign In`;
+      $('#local-submit-btn').textContent = `Sign In as ${state.modalRole}`;
     }
   }
 
-  function openAuthModal(role = 'Reporter') {
+  function openAuthModal(role = 'Reporter', reporterMode = 'login') {
     state.modalRole = ['Reporter', 'Coordinator', 'Responder'].includes(role) ? role : 'Reporter';
+    state.reporterAuthMode = reporterMode === 'register' ? 'register' : 'login';
     showFormError('#auth-modal-error', null);
     updateAuthModalView();
-    $('#auth-modal').classList.remove('hidden');
+    const dialog = $('#auth-modal');
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+    }
   }
 
   function closeAuthModal() {
-    $('#auth-modal').classList.add('hidden');
+    const dialog = $('#auth-modal');
+    if (dialog && dialog.open) {
+      dialog.close();
+    }
   }
 
   // =========================================================
-  // Generic Operational Modal Helpers
+  // Generic Operational Modal Helpers (Native <dialog>)
   // =========================================================
 
   function openOpsModal({ tag, title, bodyHtml }) {
@@ -1653,11 +1734,17 @@
     $('#ops-modal-title').textContent = title;
     showFormError('#ops-modal-error', null);
     $('#ops-modal-body').innerHTML = bodyHtml;
-    $('#ops-modal').classList.remove('hidden');
+    const dialog = $('#ops-modal');
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+    }
   }
 
   function closeOpsModal() {
-    $('#ops-modal').classList.add('hidden');
+    const dialog = $('#ops-modal');
+    if (dialog && dialog.open) {
+      dialog.close();
+    }
     $('#ops-modal-body').innerHTML = '';
     showFormError('#ops-modal-error', null);
   }
@@ -1710,7 +1797,7 @@
     ).join('');
 
     openOpsModal({
-      tag: `PATCH /api/incidents/${inc._id}`,
+      tag: 'EDIT INCIDENT',
       title: `Edit Incident ${shortId(inc._id)}`,
       bodyHtml: `
         <form id="modal-edit-incident-form" class="auth-form">
@@ -1799,6 +1886,11 @@
           if (rawLat !== '') coords.lat = Number(rawLat);
           if (rawLng !== '') coords.lng = Number(rawLng);
           location.coordinates = coords;
+        } else if (
+          inc.location?.coordinates?.lat !== undefined ||
+          inc.location?.coordinates?.lng !== undefined
+        ) {
+          location.coordinates = null;
         }
         const body = {
           title: $('#edit-inc-title').value.trim(),
@@ -2026,7 +2118,7 @@
           : '<li class="muted-text">No active assigned incidents.</li>';
 
       openOpsModal({
-        tag: `GET /api/teams/${team._id}`,
+        tag: 'TEAM DETAILS',
         title: team.name,
         bodyHtml: `
           <div class="detail-grid">
@@ -2071,7 +2163,7 @@
         : '<span class="muted-text">No active Responder users found.</span>';
 
       openOpsModal({
-        tag: `PATCH /api/teams/${team._id}`,
+        tag: 'EDIT TEAM',
         title: `Edit Team: ${team.name}`,
         bodyHtml: `
           <form id="modal-edit-team-form" class="auth-form">
@@ -2160,7 +2252,7 @@
       const res = await apiRequest(`/api/assignments/${assignmentId}`);
       const a = res.data.assignment;
       openOpsModal({
-        tag: `GET /api/assignments/${a._id}`,
+        tag: 'ASSIGNMENT DETAILS',
         title: `Assignment ${shortId(a._id)}`,
         bodyHtml: `
           <div class="detail-grid">
@@ -2225,7 +2317,7 @@
       const res = await apiRequest(`/api/users/${userId}`);
       const u = res.data.user;
       const isSelf = String(u._id) === String(state.currentUser?._id);
-      const isLocal = u.authProvider === 'local';
+      const isPersonnel = u.authProvider === 'local' && u.role !== 'Reporter';
 
       const teamOpts = [
         `<option value="">Unassigned</option>`,
@@ -2240,7 +2332,7 @@
       ].join('');
 
       openOpsModal({
-        tag: `PATCH /api/users/${u._id}`,
+        tag: 'USER PROFILE',
         title: `User Profile: ${u.name}`,
         bodyHtml: `
           <form id="modal-edit-user-form" class="auth-form">
@@ -2257,12 +2349,12 @@
             <div class="form-row three-col">
               <div class="form-group">
                 <label for="edit-u-role">Role</label>
-                <select id="edit-u-role" ${isSelf || !isLocal ? 'disabled' : ''}>
+                <select id="edit-u-role" ${isSelf || !isPersonnel ? 'disabled' : ''}>
                   ${
-                    isLocal
+                    isPersonnel
                       ? `<option value="Coordinator" ${u.role === 'Coordinator' ? 'selected' : ''}>Coordinator</option>
                          <option value="Responder" ${u.role === 'Responder' ? 'selected' : ''}>Responder</option>`
-                      : `<option value="Reporter" selected>Reporter (Google OAuth)</option>`
+                      : `<option value="Reporter" selected>Reporter</option>`
                   }
                 </select>
               </div>
@@ -2329,7 +2421,7 @@
 
           if (!isSelf) {
             payload.isActive = $('#edit-u-active').value === 'true';
-            if (isLocal) {
+            if (isPersonnel) {
               payload.role = roleSel.value;
             }
           }
@@ -2366,21 +2458,48 @@
       $('#mobile-menu-btn').setAttribute('aria-expanded', String(expanded));
     });
 
+    $$('#main-nav .nav-link').forEach((link) => {
+      link.addEventListener('click', () => {
+        $$('#main-nav .nav-link').forEach((l) => l.classList.remove('active'));
+        link.classList.add('active');
+        const nav = $('#main-nav');
+        if (nav.classList.contains('open')) {
+          nav.classList.remove('open');
+          $('#mobile-menu-btn').setAttribute('aria-expanded', 'false');
+        }
+      });
+    });
+
     $('#sync-now-btn').addEventListener('click', () => {
       syncAllData();
     });
 
-    // Auth Modal
-    $('#open-signin-btn').addEventListener('click', () => openAuthModal('Reporter'));
+    // Auth Modal & Native Dialog Support
+    $('#open-signin-btn').addEventListener('click', () => openAuthModal('Reporter', 'login'));
+    $('#open-register-btn').addEventListener('click', () => openAuthModal('Reporter', 'register'));
     $('#close-auth-modal').addEventListener('click', closeAuthModal);
-    $('#auth-modal').addEventListener('click', (e) => {
-      if (e.target.id === 'auth-modal') closeAuthModal();
+    $('#close-ops-modal').addEventListener('click', closeOpsModal);
+
+    $('#ops-modal').addEventListener('close', () => {
+      $('#ops-modal-body').innerHTML = '';
+      showFormError('#ops-modal-error', null);
     });
 
-    $('#close-ops-modal').addEventListener('click', closeOpsModal);
-    $('#ops-modal').addEventListener('click', (e) => {
-      if (e.target.id === 'ops-modal') closeOpsModal();
-    });
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const outsideDialog = (e, dialog) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      $$('dialog[closedby="any"]').forEach((dialog) => {
+        let pressedOutside = false;
+        dialog.addEventListener('pointerdown', (e) => {
+          pressedOutside = outsideDialog(e, dialog);
+        });
+        dialog.addEventListener('pointerup', (e) => {
+          if (pressedOutside && outsideDialog(e, dialog)) dialog.close();
+        });
+      });
+    }
 
     $$('.role-select-card').forEach((card) => {
       card.addEventListener('click', () => {
@@ -2390,20 +2509,107 @@
       });
     });
 
+    $$('[data-reporter-mode]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        state.reporterAuthMode = tab.dataset.reporterMode === 'register' ? 'register' : 'login';
+        showFormError('#auth-modal-error', null);
+        updateAuthModalView();
+      });
+    });
+
+    $$('[data-toggle-password]').forEach((toggleBtn) => {
+      toggleBtn.addEventListener('click', () => {
+        const input = document.getElementById(toggleBtn.dataset.togglePassword);
+        if (!input) return;
+        const showing = input.type === 'text';
+        input.type = showing ? 'password' : 'text';
+        toggleBtn.setAttribute('aria-pressed', String(!showing));
+        toggleBtn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+        toggleBtn.textContent = showing ? 'Show' : 'Hide';
+      });
+    });
+
     // Google OAuth Sign-In (GET /api/auth/google)
-    $('#google-oauth-btn').addEventListener('click', async () => {
-      if (!state.googleOAuthConfigured) {
-        try {
-          await apiRequest('/api/auth/google');
-        } catch (err) {
-          showFormError('#auth-modal-error', err);
-        }
-        return;
-      }
+    $('#google-oauth-btn').addEventListener('click', () => {
+      if (!state.googleOAuthConfigured) return;
       window.location.href = '/api/auth/google';
     });
 
-    // Local Strategy Sign-In (POST /api/auth/login)
+    async function completeAuthSuccess(user, toastTitle, toastBody) {
+      state.currentUser = user;
+      state.profileDirty = false;
+      resetAllFilters();
+      state.workspaceRole = user.role;
+      closeAuthModal();
+      startPolling();
+      await syncAllData();
+      renderProfileDesk(true);
+      pushToast({ title: toastTitle, body: toastBody, variant: 'success' });
+    }
+
+    // Reporter Email/Password Sign-In (POST /api/auth/login)
+    $('#reporter-login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = $('#reporter-login-submit');
+      btn.disabled = true;
+      showFormError('#auth-modal-error', null);
+
+      try {
+        const res = await apiRequest('/api/auth/login', {
+          method: 'POST',
+          body: {
+            email: $('#reporter-login-email').value.trim(),
+            password: $('#reporter-login-password').value,
+          },
+        });
+        $('#reporter-login-password').value = '';
+        await completeAuthSuccess(
+          res.data.user,
+          `Signed In (${res.data.user.role})`,
+          `Authenticated as ${res.data.user.name}.`
+        );
+      } catch (err) {
+        showFormError('#auth-modal-error', err);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Reporter Registration (POST /api/auth/register)
+    $('#reporter-register-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = $('#reporter-register-submit');
+      btn.disabled = true;
+      showFormError('#auth-modal-error', null);
+
+      try {
+        const phone = $('#reporter-reg-phone').value.trim();
+        const payload = {
+          name: $('#reporter-reg-name').value.trim(),
+          email: $('#reporter-reg-email').value.trim(),
+          password: $('#reporter-reg-password').value,
+        };
+        if (phone) {
+          payload.profile = { phone };
+        }
+        const res = await apiRequest('/api/auth/register', {
+          method: 'POST',
+          body: payload,
+        });
+        e.target.reset();
+        await completeAuthSuccess(
+          res.data.user,
+          'Account Created',
+          `Welcome, ${res.data.user.name}. You are signed in as Reporter.`
+        );
+      } catch (err) {
+        showFormError('#auth-modal-error', err);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Coordinator / Responder Sign-In (POST /api/auth/login)
     $('#local-auth-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = $('#local-submit-btn');
@@ -2418,20 +2624,12 @@
             password: $('#local-password').value,
           },
         });
-        state.currentUser = res.data.user;
-        state.profileDirty = false;
-        resetAllFilters();
-        state.workspaceRole = res.data.user.role;
         $('#local-password').value = '';
-        closeAuthModal();
-        startPolling();
-        await syncAllData();
-        renderProfileDesk(true);
-        pushToast({
-          title: `Signed In (${state.currentUser.role})`,
-          body: `Authenticated as ${state.currentUser.name}.`,
-          variant: 'success',
-        });
+        await completeAuthSuccess(
+          res.data.user,
+          `Signed In (${res.data.user.role})`,
+          `Authenticated as ${res.data.user.name}.`
+        );
       } catch (err) {
         showFormError('#auth-modal-error', err);
       } finally {
@@ -2950,9 +3148,9 @@
       if (delInc) {
         const id = delInc.dataset.deleteInc;
         openConfirmModal({
-          tag: `DELETE /api/incidents/${id}`,
+          tag: 'CONFIRM DELETE',
           title: `Delete Incident ${shortId(id)}?`,
-          message: 'This action permanently removes the incident record from MongoDB.',
+          message: 'This action permanently removes the incident record.',
           confirmLabel: 'Delete Incident',
           onConfirm: async () => {
             await apiRequest(`/api/incidents/${id}`, { method: 'DELETE' });
@@ -3021,7 +3219,7 @@
       if (delTeam) {
         const id = delTeam.dataset.deleteTeam;
         openConfirmModal({
-          tag: `DELETE /api/teams/${id}`,
+          tag: 'CONFIRM DELETE',
           title: 'Delete Response Team?',
           message: 'Teams with active assigned incidents or assignments cannot be deleted.',
           confirmLabel: 'Delete Team',
