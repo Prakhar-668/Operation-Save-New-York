@@ -66,6 +66,18 @@ const validateCreateUser = (req) => {
   return errors;
 };
 
+const isSafeAvatarUrl = (value) => {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+};
+
 const validateUpdateUser = (req) => {
   const errors = [];
   const { name, role, team, isActive } = req.body;
@@ -82,8 +94,12 @@ const validateUpdateUser = (req) => {
   if (isActive !== undefined && typeof isActive !== 'boolean') {
     errors.push('isActive must be a boolean');
   }
-  if (req.body.profile !== undefined && (typeof req.body.profile !== 'object' || req.body.profile === null || Array.isArray(req.body.profile))) {
-    errors.push('Profile must be an object');
+  if (req.body.profile !== undefined) {
+    if (typeof req.body.profile !== 'object' || req.body.profile === null || Array.isArray(req.body.profile)) {
+      errors.push('Profile must be an object');
+    } else if (req.body.profile.avatar !== undefined && !isSafeAvatarUrl(req.body.profile.avatar)) {
+      errors.push('Profile avatar URL must start with http:// or https://');
+    }
   }
   return errors;
 };
@@ -126,11 +142,22 @@ const validateLocationFields = (location, { requireAddress }) => {
       errors.push('Location coordinates must be an object');
     } else {
       const { lat, lng } = location.coordinates;
-      if (lat !== undefined && (typeof lat !== 'number' || Number.isNaN(lat) || lat < -90 || lat > 90)) {
-        errors.push('Latitude must be a number between -90 and 90');
+      const hasLat = lat !== undefined && lat !== null && lat !== '';
+      const hasLng = lng !== undefined && lng !== null && lng !== '';
+      if (hasLat !== hasLng) {
+        errors.push('Both latitude and longitude must be provided together');
       }
-      if (lng !== undefined && (typeof lng !== 'number' || Number.isNaN(lng) || lng < -180 || lng > 180)) {
-        errors.push('Longitude must be a number between -180 and 180');
+      if (hasLat) {
+        const numLat = typeof lat === 'number' ? lat : Number(lat);
+        if (!Number.isFinite(numLat) || numLat < -90 || numLat > 90) {
+          errors.push('Latitude must be a number between -90 and 90');
+        }
+      }
+      if (hasLng) {
+        const numLng = typeof lng === 'number' ? lng : Number(lng);
+        if (!Number.isFinite(numLng) || numLng < -180 || numLng > 180) {
+          errors.push('Longitude must be a number between -180 and 180');
+        }
       }
     }
   }
@@ -225,6 +252,14 @@ const validateIncidentStatusUpdate = (req) => {
   return errors;
 };
 
+const validateProgressNote = (req) => {
+  const errors = [];
+  if (!isNonEmptyString(req.body.note, { min: 2, max: 1000 })) {
+    errors.push('Progress note is required and must be between 2 and 1000 characters');
+  }
+  return errors;
+};
+
 const validateCreateTeam = (req) => {
   const errors = [];
   const { name, teamType, members, status } = req.body;
@@ -315,6 +350,7 @@ module.exports = {
   validatePrioritiseIncident,
   validateDispatchIncident,
   validateIncidentStatusUpdate,
+  validateProgressNote,
   validateCreateTeam,
   validateUpdateTeam,
   validateUpdateTeamStatus,

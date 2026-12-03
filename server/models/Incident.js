@@ -34,6 +34,42 @@ const progressUpdateSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const incidentImageSchema = new mongoose.Schema(
+  {
+    url: {
+      type: String,
+      required: [true, 'Image URL is required'],
+      trim: true,
+    },
+    publicId: {
+      type: String,
+      required: [true, 'Cloudinary publicId is required'],
+      trim: true,
+    },
+    originalName: {
+      type: String,
+      trim: true,
+      maxlength: [255, 'Original filename cannot exceed 255 characters'],
+      default: '',
+    },
+    mimeType: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    size: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    uploadedAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  { _id: false }
+);
+
 const incidentSchema = new mongoose.Schema(
   {
     title: {
@@ -153,6 +189,10 @@ const incidentSchema = new mongoose.Schema(
     },
     progressUpdates: {
       type: [progressUpdateSchema],
+      default: [],
+    },
+    images: {
+      type: [incidentImageSchema],
       default: [],
     },
     resolvedAt: {

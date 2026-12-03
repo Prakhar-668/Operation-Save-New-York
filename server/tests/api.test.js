@@ -15,15 +15,31 @@ process.env.SESSION_SECRET = TEST_SESSION_SECRET;
 process.env.CLIENT_URL = 'http://localhost:5173';
 process.env.GOOGLE_CLIENT_ID = '';
 process.env.GOOGLE_CLIENT_SECRET = '';
+process.env.CLOUDINARY_CLOUD_NAME = '';
+process.env.CLOUDINARY_API_KEY = '';
+process.env.CLOUDINARY_API_SECRET = '';
+process.env.MAPBOX_PUBLIC_TOKEN = 'pk.test_public_mapbox_token_123';
 
+const { io: ioClient } = require('socket.io-client');
 const { getEnv } = require('../config/env');
 const { connectDB, disconnectDB } = require('../config/db');
 const { createApp } = require('../app');
+const { createSocketServer } = require('../config/socket');
+const { createOutboundHttpsAgent } = require('../utils/proxyAgent');
+const { resolveAuthorizedRedirect } = require('../utils/routePaths');
 const User = require('../models/User');
 const Incident = require('../models/Incident');
 const Team = require('../models/Team');
 const Assignment = require('../models/Assignment');
-const { ROLES, AUTH_PROVIDERS, INCIDENT_STATUS, TEAM_STATUS, ASSIGNMENT_STATUS } = require('../utils/constants');
+const Notification = require('../models/Notification');
+const {
+  ROLES,
+  AUTH_PROVIDERS,
+  INCIDENT_STATUS,
+  TEAM_STATUS,
+  ASSIGNMENT_STATUS,
+  NOTIFICATION_TYPES,
+} = require('../utils/constants');
 
 /**
  * Simple cookie-jar HTTP helper using Node's native fetch.
@@ -32,17 +48,35 @@ class TestClient {
   constructor(baseUrl) {
     this.baseUrl = baseUrl;
     this.cookie = '';
+    this.csrfToken = '';
   }
 
-  async request(path, { method = 'GET', body, headers = {} } = {}) {
+  async ensureCsrf() {
+    if (this.csrfToken) return this.csrfToken;
+    await this.request('/api/auth/csrf');
+    return this.csrfToken;
+  }
+
+  async request(path, { method = 'GET', body, headers = {}, omitCsrf = false } = {}) {
+    const upperMethod = String(method || 'GET').toUpperCase();
     const reqHeaders = { ...headers };
+
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(upperMethod) && !omitCsrf) {
+      await this.ensureCsrf();
+      if (this.csrfToken && !reqHeaders['X-CSRF-Token']) {
+        reqHeaders['X-CSRF-Token'] = this.csrfToken;
+      }
+    }
+
     if (this.cookie) {
       reqHeaders.Cookie = this.cookie;
     }
 
     let payload;
     if (body !== undefined) {
-      if (typeof body === 'string') {
+      if (body instanceof FormData) {
+        payload = body;
+      } else if (typeof body === 'string') {
         payload = body;
         if (!reqHeaders['Content-Type']) reqHeaders['Content-Type'] = 'application/json';
       } else {
@@ -52,7 +86,7 @@ class TestClient {
     }
 
     const res = await fetch(`${this.baseUrl}${path}`, {
-      method,
+      method: upperMethod,
       headers: reqHeaders,
       body: payload,
       redirect: 'manual',
@@ -69,6 +103,12 @@ class TestClient {
           this.cookie = valuePart;
         }
       }
+      const xsrfCookie = setCookie.find((c) => c.startsWith('osny.xsrf='));
+      if (xsrfCookie) {
+        const valuePart = xsrfCookie.split(';')[0];
+        const rawVal = valuePart.slice('osny.xsrf='.length);
+        this.csrfToken = rawVal ? decodeURIComponent(rawVal) : '';
+      }
     }
 
     const text = await res.text();
@@ -79,23 +119,30 @@ class TestClient {
       json = null;
     }
 
+    if (json?.data?.csrfToken) {
+      this.csrfToken = json.data.csrfToken;
+    }
+
     return { status: res.status, headers: res.headers, body: json, text };
   }
 }
 
 describe('Operation: Save New York Backend Integration Tests', () => {
+  let env;
+  let app;
   let server;
+  let io;
   let baseUrl;
   let coordinatorUser;
   let reporterUser;
   let otherReporterUser;
 
   before(async () => {
-    const env = getEnv();
+    env = getEnv();
     await connectDB(env.MONGODB_URI);
     await mongoose.connection.db.dropDatabase();
 
-    const app = createApp(env);
+    app = createApp(env);
     await new Promise((resolve) => {
       server = app.listen(0, '127.0.0.1', () => {
         const { port } = server.address();
@@ -103,6 +150,11 @@ describe('Operation: Save New York Backend Integration Tests', () => {
         resolve();
       });
     });
+    io = createSocketServer(server, {
+      env,
+      sessionMiddleware: app.locals.sessionMiddleware,
+    });
+    app.set('io', io);
 
     coordinatorUser = await User.create({
       name: 'Chief Coordinator',
@@ -131,6 +183,9 @@ describe('Operation: Save New York Backend Integration Tests', () => {
   });
 
   after(async () => {
+    if (io) {
+      await new Promise((resolve) => io.close(resolve));
+    }
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -183,10 +238,17 @@ describe('Operation: Save New York Backend Integration Tests', () => {
     const rootPage = await client.request('/');
     assert.equal(rootPage.status, 200);
     assert.ok(rootPage.text.includes('OPERATION SAVE: NEW YORK'));
+    assert.equal(rootPage.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(rootPage.headers.get('x-frame-options'), 'DENY');
+    assert.ok(rootPage.headers.get('content-security-policy'));
 
-    const dashboardPage = await client.request('/dashboard');
-    assert.equal(dashboardPage.status, 200);
-    assert.ok(dashboardPage.text.includes('/script_opsny.js'));
+    const loginPage = await client.request('/login');
+    assert.equal(loginPage.status, 200);
+    assert.ok(loginPage.text.includes('/script_opsny.js'));
+
+    const unknownPage = await client.request('/nonexistent-spa-page');
+    assert.equal(unknownPage.status, 404);
+    assert.ok(unknownPage.text.includes('/script_opsny.js'));
 
     const staticAsset = await client.request('/script_opsny.js');
     assert.equal(staticAsset.status, 200);
@@ -871,5 +933,537 @@ describe('Operation: Save New York Backend Integration Tests', () => {
     });
     assert.equal(hijackAttempt.user, false);
     assert.ok(hijackAttempt.info.message.includes('local credentials'));
+
+    // Safe account linking for an existing locally registered Reporter without losing local password login
+    const linkedReporter = await new Promise((resolve, reject) => {
+      googleStrategy._verify(
+        'access-tok',
+        'refresh-tok',
+        {
+          id: 'google-linked-alice-777',
+          displayName: 'Alice Citizen',
+          emails: [{ value: 'alice.citizen@example.com' }],
+          photos: [{ value: 'https://example.com/alice.png' }],
+        },
+        (err, user, info) => (err ? reject(err) : resolve({ user, info }))
+      );
+    });
+    assert.ok(linkedReporter.user);
+    assert.equal(linkedReporter.user.email, 'alice.citizen@example.com');
+    assert.equal(linkedReporter.user.role, ROLES.REPORTER);
+    assert.equal(linkedReporter.user.authProvider, AUTH_PROVIDERS.LOCAL);
+    assert.equal(linkedReporter.user.googleId, 'google-linked-alice-777');
+
+    // Local login still works after linking Google ID
+    const aliceClient = new TestClient(baseUrl);
+    const aliceLogin = await aliceClient.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'alice.citizen@example.com', password: TEST_PASSWORD },
+    });
+    assert.equal(aliceLogin.status, 200);
+  });
+
+  it('exposes public Mapbox config safely and rejects secret tokens', async () => {
+    const client = new TestClient(baseUrl);
+    const cfgRes = await client.request('/api/config/public');
+    assert.equal(cfgRes.status, 200);
+    assert.equal(cfgRes.body.data.mapboxPublicToken, 'pk.test_public_mapbox_token_123');
+    assert.equal(cfgRes.body.data.mapboxConfigured, true);
+
+    process.env.MAPBOX_PUBLIC_TOKEN = 'sk.should_never_be_exposed';
+    const safeEnv = getEnv();
+    assert.equal(safeEnv.MAPBOX_PUBLIC_TOKEN, '');
+    assert.equal(safeEnv.IS_MAPBOX_CONFIGURED, false);
+    process.env.MAPBOX_PUBLIC_TOKEN = 'pk.test_public_mapbox_token_123';
+  });
+
+  it('validates Multer image uploads, enforces Cloudinary rollback, and cleans up on delete', async () => {
+    const reporterClient = new TestClient(baseUrl);
+    reporterClient.cookie = await createSessionCookieForUser(reporterUser._id);
+
+    // 1. Rejects non-image MIME/extension with 400
+    const badFileForm = new FormData();
+    badFileForm.append('title', 'Invalid Upload File Test');
+    badFileForm.append('description', 'Testing that non-image files are rejected cleanly.');
+    badFileForm.append('category', 'Fire');
+    badFileForm.append('location', JSON.stringify({ address: '100 Main St, NY', borough: 'Manhattan' }));
+    badFileForm.append('images', new Blob(['hello text'], { type: 'text/plain' }), 'notes.txt');
+
+    const badFileRes = await reporterClient.request('/api/incidents', {
+      method: 'POST',
+      body: badFileForm,
+    });
+    assert.equal(badFileRes.status, 400);
+
+    // 2. Rejects valid image when Cloudinary is unconfigured (503) and leaves no incident record
+    const beforeCount = await Incident.countDocuments({ title: 'Unconfigured Cloudinary Test' });
+    const unconfForm = new FormData();
+    unconfForm.append('title', 'Unconfigured Cloudinary Test');
+    unconfForm.append('description', 'Should fail cleanly with 503 when Cloudinary is unconfigured.');
+    unconfForm.append('category', 'Fire');
+    unconfForm.append('location', JSON.stringify({ address: '100 Main St, NY', borough: 'Manhattan' }));
+    unconfForm.append('images', new Blob([Buffer.from([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }), 'photo.jpg');
+
+    const unconfRes = await reporterClient.request('/api/incidents', {
+      method: 'POST',
+      body: unconfForm,
+    });
+    assert.equal(unconfRes.status, 503);
+    const afterCount = await Incident.countDocuments({ title: 'Unconfigured Cloudinary Test' });
+    assert.equal(afterCount, beforeCount);
+
+    // 3. Uploads valid images when Cloudinary uploader is configured, stores secure URL & publicId, and cleans up on delete
+    const deletedPublicIds = [];
+    app.locals.imageUploader = async (files) =>
+      files.map((f, idx) => ({
+        url: `https://res.cloudinary.com/demo/image/upload/v1/osny/incidents/test_${idx}.jpg`,
+        publicId: `osny/incidents/test_${idx}`,
+        originalName: f.originalname,
+        mimeType: f.mimetype,
+        size: f.size,
+      }));
+    app.locals.imageDeleter = async (ids) => {
+      deletedPublicIds.push(...ids);
+    };
+
+    const goodForm = new FormData();
+    goodForm.append('title', 'Bridge Debris Photo Report');
+    goodForm.append('description', 'Fallen debris blocking southbound lane on Brooklyn Bridge.');
+    goodForm.append('category', 'Traffic');
+    goodForm.append(
+      'location',
+      JSON.stringify({
+        address: 'Brooklyn Bridge Approach, NY',
+        borough: 'Brooklyn',
+        coordinates: { lat: 40.7061, lng: -73.9969 },
+      })
+    );
+    goodForm.append('images', new Blob([Buffer.from([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }), 'scene1.jpg');
+    goodForm.append('images', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), 'scene2.png');
+
+    const uploadRes = await reporterClient.request('/api/incidents', {
+      method: 'POST',
+      body: goodForm,
+    });
+    assert.equal(uploadRes.status, 201);
+    assert.equal(uploadRes.body.data.incident.images.length, 2);
+    assert.equal(uploadRes.body.data.incident.images[0].publicId, 'osny/incidents/test_0');
+    assert.ok(uploadRes.body.data.incident.images[0].url.startsWith('https://res.cloudinary.com/'));
+
+    // Deleting incident cleans up Cloudinary public IDs
+    const delRes = await reporterClient.request(`/api/incidents/${uploadRes.body.data.incident._id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+    assert.deepEqual(deletedPublicIds, ['osny/incidents/test_0', 'osny/incidents/test_1']);
+
+    // 4. Rollback test: if Incident.create fails after upload, uploaded Cloudinary images are deleted
+    const rollbackIds = [];
+    app.locals.imageDeleter = async (ids) => {
+      rollbackIds.push(...ids);
+    };
+    const origCreate = Incident.create.bind(Incident);
+    Incident.create = async () => {
+      throw new Error('Simulated DB write error');
+    };
+    try {
+      const failForm = new FormData();
+      failForm.append('title', 'Rollback Failure Test');
+      failForm.append('description', 'Testing that uploaded images are rolled back on DB failure.');
+      failForm.append('category', 'Hazmat');
+      failForm.append('location', JSON.stringify({ address: '200 Broadway, NY', borough: 'Manhattan' }));
+      failForm.append('images', new Blob([Buffer.from([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }), 'rollback.jpg');
+
+      const failRes = await reporterClient.request('/api/incidents', {
+        method: 'POST',
+        body: failForm,
+      });
+      assert.equal(failRes.status, 500);
+      assert.deepEqual(rollbackIds, ['osny/incidents/test_0']);
+    } finally {
+      Incident.create = origCreate;
+      delete app.locals.imageUploader;
+      delete app.locals.imageDeleter;
+    }
+  });
+
+  it('generates role-specific notifications across the full incident lifecycle and supports read endpoints', async () => {
+    await Notification.deleteMany({});
+
+    const coordClient = new TestClient(baseUrl);
+    const respClient = new TestClient(baseUrl);
+    const repClient = new TestClient(baseUrl);
+    const otherRepClient = new TestClient(baseUrl);
+
+    await coordClient.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'chief@osny.gov', password: 'UpdatedStrongPassword!456' },
+    });
+    await respClient.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'alpha@osny.gov', password: TEST_PASSWORD },
+    });
+    repClient.cookie = await createSessionCookieForUser(reporterUser._id);
+    otherRepClient.cookie = await createSessionCookieForUser(otherReporterUser._id);
+
+    // Ensure Engine 42 is Available before dispatch
+    const teamsRes = await coordClient.request('/api/teams');
+    const engine42 = teamsRes.body.data.teams.find((t) => t.name === 'Engine 42');
+    assert.ok(engine42);
+
+    // 1. Reporter creates incident -> notifies Coordinator & Reporter
+    const incRes = await repClient.request('/api/incidents', {
+      method: 'POST',
+      body: {
+        title: 'Subway Platform Power Outage',
+        description: 'Emergency lights only at Union Square platform.',
+        category: 'Infrastructure',
+        severity: 'High',
+        location: { address: '14th St Union Square, NY', borough: 'Manhattan', coordinates: { lat: 40.7359, lng: -73.9911 } },
+      },
+    });
+    assert.equal(incRes.status, 201);
+    const incId = incRes.body.data.incident._id;
+
+    let coordNotifs = await coordClient.request('/api/notifications');
+    assert.equal(coordNotifs.status, 200);
+    assert.ok(coordNotifs.body.data.notifications.some((n) => n.type === NOTIFICATION_TYPES.INCIDENT_CREATED));
+    assert.ok(coordNotifs.body.meta.unreadCount >= 1);
+
+    // 2. Coordinator reviews & prioritises -> notifies Reporter
+    await coordClient.request(`/api/incidents/${incId}/review`, { method: 'PATCH', body: { notes: 'Confirmed with MTA' } });
+    await coordClient.request(`/api/incidents/${incId}/prioritise`, { method: 'PATCH', body: { priority: 'Urgent' } });
+
+    // 3. Coordinator dispatches Engine 42 -> notifies Reporter & Responder
+    await coordClient.request(`/api/incidents/${incId}/dispatch`, {
+      method: 'PATCH',
+      body: { teamId: engine42._id, notes: 'Proceed to south mezzanine' },
+    });
+
+    let respNotifs = await respClient.request('/api/notifications?unreadOnly=true');
+    assert.equal(respNotifs.status, 200);
+    assert.ok(respNotifs.body.data.notifications.some((n) => n.type === NOTIFICATION_TYPES.TEAM_ASSIGNED));
+
+    // 4. Coordinator updates priority & posts instruction -> notifies Responder & Reporter
+    const reprioritise = await coordClient.request(`/api/incidents/${incId}/prioritise`, {
+      method: 'PATCH',
+      body: { priority: 'High', note: 'MTA restored partial power' },
+    });
+    assert.equal(reprioritise.status, 200);
+
+    const coordProgress = await coordClient.request(`/api/incidents/${incId}/progress`, {
+      method: 'POST',
+      body: { note: 'Coordinate with station supervisor at entrance B.' },
+    });
+    assert.equal(coordProgress.status, 201);
+
+    // 5. Responder transitions Dispatched -> In Progress -> posts progress note -> Resolved
+    await respClient.request(`/api/incidents/${incId}/status`, {
+      method: 'PATCH',
+      body: { status: INCIDENT_STATUS.IN_PROGRESS, note: 'On scene assessing panel' },
+    });
+    const respProgress = await respClient.request(`/api/incidents/${incId}/progress`, {
+      method: 'POST',
+      body: { note: 'Backup generator stabilized platform lighting.' },
+    });
+    assert.equal(respProgress.status, 201);
+    await respClient.request(`/api/incidents/${incId}/status`, {
+      method: 'PATCH',
+      body: { status: INCIDENT_STATUS.RESOLVED, note: 'Full power restored safely.' },
+    });
+
+    const repNotifs = await repClient.request('/api/notifications');
+    const repTypes = new Set(repNotifs.body.data.notifications.map((n) => n.type));
+    assert.ok(repTypes.has(NOTIFICATION_TYPES.INCIDENT_CREATED));
+    assert.ok(repTypes.has(NOTIFICATION_TYPES.INCIDENT_REVIEWED));
+    assert.ok(repTypes.has(NOTIFICATION_TYPES.INCIDENT_PRIORITY_CHANGED));
+    assert.ok(repTypes.has(NOTIFICATION_TYPES.TEAM_ASSIGNED));
+    assert.ok(repTypes.has(NOTIFICATION_TYPES.INCIDENT_PROGRESS_UPDATED));
+    assert.ok(repTypes.has(NOTIFICATION_TYPES.INCIDENT_IN_PROGRESS));
+    assert.ok(repTypes.has(NOTIFICATION_TYPES.INCIDENT_RESOLVED));
+
+    // Other reporter cannot mark Jane's notification as read (403)
+    const targetNotifId = repNotifs.body.data.notifications[0]._id;
+    const forbiddenRead = await otherRepClient.request(`/api/notifications/${targetNotifId}/read`, {
+      method: 'PATCH',
+    });
+    assert.equal(forbiddenRead.status, 403);
+
+    // Jane marks one notification read, then marks all read
+    const readOne = await repClient.request(`/api/notifications/${targetNotifId}/read`, { method: 'PATCH' });
+    assert.equal(readOne.status, 200);
+    assert.equal(readOne.body.data.notification.isRead, true);
+
+    const readAll = await repClient.request('/api/notifications/read-all', { method: 'PATCH' });
+    assert.equal(readAll.status, 200);
+    assert.equal(readAll.body.meta.unreadCount, 0);
+  });
+
+  it('enforces server-side SPA route guards, role-prefixed API RBAC, and open-redirect validation', async () => {
+    const anonClient = new TestClient(baseUrl);
+    const anonCoordPage = await anonClient.request('/coordinator/dashboard');
+    assert.equal(anonCoordPage.status, 302);
+    assert.equal(anonCoordPage.headers.get('location'), '/login?redirect=%2Fcoordinator%2Fdashboard');
+
+    const anonRoleApi = await anonClient.request('/api/coordinator/incidents');
+    assert.equal(anonRoleApi.status, 401);
+
+    const repClient = new TestClient(baseUrl);
+    repClient.cookie = await createSessionCookieForUser(reporterUser._id);
+
+    // Logged-in Reporter accessing Coordinator or Responder page URLs is redirected to Reporter dashboard
+    const repToCoordPage = await repClient.request('/coordinator/dashboard');
+    assert.equal(repToCoordPage.status, 302);
+    assert.equal(repToCoordPage.headers.get('location'), '/reporter/dashboard?denied=1');
+
+    const repToRespPage = await repClient.request('/responder/dashboard');
+    assert.equal(repToRespPage.status, 302);
+    assert.equal(repToRespPage.headers.get('location'), '/reporter/dashboard?denied=1');
+
+    const repOwnPage = await repClient.request('/reporter/dashboard');
+    assert.equal(repOwnPage.status, 200);
+
+    // Role-prefixed APIs strictly reject unauthorized roles
+    assert.equal((await repClient.request('/api/coordinator/incidents')).status, 403);
+    assert.equal((await repClient.request('/api/coordinator/users')).status, 403);
+    assert.equal((await repClient.request('/api/responder/assignments')).status, 403);
+    assert.equal((await repClient.request('/api/reporter/incidents')).status, 200);
+
+    const respClient = new TestClient(baseUrl);
+    await respClient.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'alpha@osny.gov', password: TEST_PASSWORD },
+    });
+    const respToCoordPage = await respClient.request('/coordinator/dashboard');
+    assert.equal(respToCoordPage.status, 302);
+    assert.equal(respToCoordPage.headers.get('location'), '/responder/dashboard?denied=1');
+    assert.equal((await respClient.request('/api/coordinator/incidents')).status, 403);
+    assert.equal((await respClient.request('/api/responder/incidents')).status, 200);
+
+    const coordClient = new TestClient(baseUrl);
+    await coordClient.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'chief@osny.gov', password: 'UpdatedStrongPassword!456' },
+    });
+    assert.equal((await coordClient.request('/api/coordinator/incidents')).status, 200);
+
+    // Open-redirect and cross-role post-auth redirect safety
+    assert.equal(resolveAuthorizedRedirect('https://evil.example.com', ROLES.REPORTER), '/reporter/dashboard');
+    assert.equal(resolveAuthorizedRedirect('//evil.example.com', ROLES.REPORTER), '/reporter/dashboard');
+    assert.equal(resolveAuthorizedRedirect('/coordinator/dashboard', ROLES.REPORTER), '/reporter/dashboard');
+    assert.equal(resolveAuthorizedRedirect('/reporter/track', ROLES.REPORTER), '/reporter/track');
+    assert.equal(resolveAuthorizedRedirect('/coordinator/teams', ROLES.COORDINATOR), '/coordinator/teams');
+  });
+
+  it('enforces CSRF protection, origin checks, rate limiting, safe avatar URLs, expired sessions, and notification delete ownership', async () => {
+    const repClient = new TestClient(baseUrl);
+    repClient.cookie = await createSessionCookieForUser(reporterUser._id);
+    await repClient.ensureCsrf();
+
+    // Missing CSRF token on authenticated state-changing request -> 403
+    const missingCsrf = await repClient.request('/api/incidents', {
+      method: 'POST',
+      omitCsrf: true,
+      body: {
+        title: 'Unprotected CSRF Request',
+        description: 'Should be rejected due to missing CSRF header.',
+        category: 'Other',
+        location: { address: '123 Main St, NY', borough: 'Manhattan' },
+      },
+    });
+    assert.equal(missingCsrf.status, 403);
+
+    // Untrusted cross-site Origin header -> 403
+    const badOrigin = await repClient.request('/api/incidents', {
+      method: 'POST',
+      headers: { Origin: 'https://evil-attacker.example.com' },
+      body: {
+        title: 'Untrusted Origin Attempt',
+        description: 'Should be blocked by origin validation.',
+        category: 'Other',
+        location: { address: '123 Main St, NY', borough: 'Manhattan' },
+      },
+    });
+    assert.equal(badOrigin.status, 403);
+
+    // Unsafe javascript: avatar URL rejected
+    const xssAvatar = await repClient.request(`/api/users/${reporterUser._id}`, {
+      method: 'PATCH',
+      body: { profile: { avatar: 'javascript:alert(1)' } },
+    });
+    assert.equal(xssAvatar.status, 400);
+
+    // Expired/tampered session cookie rejected -> 401
+    const tamperedClient = new TestClient(baseUrl);
+    tamperedClient.cookie = 'osny.sid=s%3Aexpired_fake_session.invalidsig';
+    const expiredRes = await tamperedClient.request('/api/incidents');
+    assert.equal(expiredRes.status, 401);
+
+    // Notification delete ownership check: another reporter cannot delete Jane's notification
+    const otherRepClient = new TestClient(baseUrl);
+    otherRepClient.cookie = await createSessionCookieForUser(otherReporterUser._id);
+    const notifDoc = await Notification.create({
+      recipient: reporterUser._id,
+      incident: (await Incident.findOne())._id,
+      type: NOTIFICATION_TYPES.INCIDENT_REVIEWED,
+      title: 'Ownership Test Notification',
+      message: 'Private notification for Jane only.',
+    });
+    const forbidDel = await otherRepClient.request(`/api/notifications/${notifDoc._id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(forbidDel.status, 403);
+
+    const okDel = await repClient.request(`/api/notifications/${notifDoc._id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(okDel.status, 200);
+
+    // Auth rate limiter test (isolated app instance with max=2)
+    const limitedApp = createApp(env, {
+      sessionMiddleware: app.locals.sessionMiddleware,
+      authRateLimitMax: 2,
+    });
+    const limitedServer = await new Promise((resolve) => {
+      const s = limitedApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const limitedUrl = `http://127.0.0.1:${limitedServer.address().port}`;
+      const bruteClient = new TestClient(limitedUrl);
+      const a1 = await bruteClient.request('/api/auth/login', {
+        method: 'POST',
+        body: { email: 'chief@osny.gov', password: 'wrong' },
+      });
+      const a2 = await bruteClient.request('/api/auth/login', {
+        method: 'POST',
+        body: { email: 'chief@osny.gov', password: 'wrong' },
+      });
+      const a3 = await bruteClient.request('/api/auth/login', {
+        method: 'POST',
+        body: { email: 'chief@osny.gov', password: 'wrong' },
+      });
+      assert.equal(a1.status, 401);
+      assert.equal(a2.status, 401);
+      assert.equal(a3.status, 429);
+    } finally {
+      await new Promise((resolve) => limitedServer.close(resolve));
+    }
+  });
+
+  it('authenticates Socket.IO via session, blocks room hijacking, delivers isolated notifications, and disconnects on logout', async () => {
+    // 1. Unauthenticated Socket.IO connection is rejected
+    await assert.rejects(
+      () =>
+        new Promise((resolve, reject) => {
+          const s = ioClient(baseUrl, { transports: ['websocket'], reconnection: false });
+          s.on('connect', () => {
+            s.disconnect();
+            resolve();
+          });
+          s.on('connect_error', (err) => {
+            s.disconnect();
+            reject(err);
+          });
+        }),
+      /Authentication required/i
+    );
+
+    // 2. Connect authenticated sockets for two separate Reporters
+    const janeClient = new TestClient(baseUrl);
+    janeClient.cookie = await createSessionCookieForUser(reporterUser._id);
+    const johnClient = new TestClient(baseUrl);
+    johnClient.cookie = await createSessionCookieForUser(otherReporterUser._id);
+
+    const connectAuthedSocket = (cookie) =>
+      new Promise((resolve, reject) => {
+        const s = ioClient(baseUrl, {
+          transports: ['websocket'],
+          reconnection: false,
+          extraHeaders: { Cookie: cookie },
+        });
+        s.on('connect', () => resolve(s));
+        s.on('connect_error', (err) => reject(err));
+      });
+
+    const janeSocket = await connectAuthedSocket(janeClient.cookie);
+    const johnSocket = await connectAuthedSocket(johnClient.cookie);
+
+    try {
+      // 3. Attempting to hijack Jane's room receives security:error
+      const securityErrPromise = new Promise((resolve) => {
+        johnSocket.once('security:error', resolve);
+      });
+      johnSocket.emit('joinRoom', { room: `user:${reporterUser._id}` });
+      const secErr = await securityErrPromise;
+      assert.equal(secErr.code, 'FORBIDDEN_ROOM_ACTION');
+
+      // 4. Jane receives notification in real time; John receives nothing
+      let johnGotNotif = false;
+      johnSocket.on('notification:new', () => {
+        johnGotNotif = true;
+      });
+      const janeNotifPromise = new Promise((resolve) => {
+        janeSocket.once('notification:new', resolve);
+      });
+
+      const createdInc = await janeClient.request('/api/incidents', {
+        method: 'POST',
+        body: {
+          title: 'Socket Isolation Test Incident',
+          description: 'Testing real-time authenticated delivery scoped to recipient.',
+          category: 'Infrastructure',
+          location: { address: '100 Wall St, New York, NY', borough: 'Manhattan' },
+        },
+      });
+      assert.equal(createdInc.status, 201);
+
+      const notifEvent = await janeNotifPromise;
+      assert.equal(String(notifEvent.notification.recipient), String(reporterUser._id));
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(johnGotNotif, false);
+
+      // 5. Logging out disconnects Jane's active socket
+      const disconnectPromise = new Promise((resolve) => {
+        janeSocket.once('disconnect', resolve);
+      });
+      const logoutRes = await janeClient.request('/api/auth/logout', { method: 'POST' });
+      assert.equal(logoutRes.status, 200);
+      await disconnectPromise;
+      assert.equal(janeSocket.connected, false);
+    } finally {
+      janeSocket.disconnect();
+      johnSocket.disconnect();
+    }
+  });
+
+  it('creates an outbound HTTPS proxy agent when proxy env vars are set and attaches it to Google OAuth strategy', () => {
+    assert.equal(createOutboundHttpsAgent({}), null);
+    const agent = createOutboundHttpsAgent({
+      HTTPS_PROXY: 'http://user:pass@127.0.0.1:3128',
+      NO_PROXY: 'localhost,127.0.0.1',
+    });
+    assert.ok(agent);
+    assert.equal(typeof agent.createConnection, 'function');
+
+    const prevProxy = process.env.HTTPS_PROXY;
+    try {
+      process.env.HTTPS_PROXY = 'http://user:pass@127.0.0.1:3128';
+      const { configurePassport } = require('../config/passport');
+      const passportInstance = configurePassport({
+        IS_GOOGLE_OAUTH_CONFIGURED: true,
+        GOOGLE_CLIENT_ID: 'test-client-id',
+        GOOGLE_CLIENT_SECRET: 'test-client-secret',
+        GOOGLE_CALLBACK_URL: 'http://localhost:5000/api/auth/google/callback',
+      });
+      const strategy = passportInstance._strategy('google');
+      assert.ok(strategy);
+      assert.ok(strategy._oauth2._agent);
+    } finally {
+      if (prevProxy === undefined) {
+        delete process.env.HTTPS_PROXY;
+      } else {
+        process.env.HTTPS_PROXY = prevProxy;
+      }
+    }
   });
 });

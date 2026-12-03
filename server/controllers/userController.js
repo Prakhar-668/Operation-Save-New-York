@@ -5,6 +5,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const { sendSuccess } = require('../utils/apiResponse');
 const { ROLES, AUTH_PROVIDERS } = require('../utils/constants');
 const { pickFields, parsePagination, isValidObjectId } = require('../utils/validators');
+const { disconnectUserSockets } = require('../config/socket');
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -204,6 +205,9 @@ const updateUser = asyncHandler(async (req, res) => {
         throw new AppError('Coordinators cannot deactivate their own account', 400);
       }
       targetUser.isActive = Boolean(req.body.isActive);
+      if (!targetUser.isActive) {
+        disconnectUserSockets(req.app?.get('io'), targetUser._id);
+      }
     }
 
     if (req.body.role !== undefined && req.body.role !== targetUser.role) {

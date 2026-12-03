@@ -72,17 +72,22 @@ All responses follow a consistent JSON envelope:
 ```
 - **Response (`200`):** Sets `HttpOnly` session cookie `osny.sid` (persisted in MongoDB) and returns user object.
 
+### `GET /api/auth/csrf`
+- **Auth:** Public (issues session-bound CSRF token for `X-CSRF-Token` header on mutating requests)
+- **Response (`200`):** Returns `{ "csrfToken": "..." }` and sets readable `osny.xsrf` cookie.
+
 ### `GET /api/auth/google`
 - **Auth:** Public (Reporter accounts)
-- **Behavior:** Redirects to Google OAuth 2.0 consent screen. Returns `503` if Google OAuth credentials are not configured.
+- **Query Params:** Optional validated local `returnTo` path
+- **Behavior:** Stores OAuth CSRF `state` in session and redirects to Google OAuth 2.0 consent screen. Returns `503` if Google OAuth credentials are not configured.
 
 ### `GET /api/auth/google/callback`
 - **Auth:** Google OAuth callback
-- **Behavior:** Establishes regenerated persistent session for the Reporter and redirects to `${CLIENT_URL}/dashboard` (or `${CLIENT_URL}/login?error=...` on failure).
+- **Behavior:** Validates OAuth `state`, establishes regenerated persistent session for the Reporter, and redirects to `${CLIENT_URL}/reporter/dashboard` (or validated Reporter return path; `${CLIENT_URL}/login?error=...` on failure).
 
 ### `POST /api/auth/logout`
-- **Auth:** Authenticated
-- **Response (`200`):** Destroys MongoDB session and clears `osny.sid` cookie.
+- **Auth:** Authenticated (requires `X-CSRF-Token`)
+- **Response (`200`):** Destroys MongoDB session, disconnects user Socket.IO connections, and clears `osny.sid` / `osny.xsrf` cookies.
 
 ### `GET /api/auth/me`
 - **Auth:** Authenticated (`401` if unauthenticated)
@@ -143,6 +148,7 @@ Lifecycle: `Reported` → `Reviewed` → `Prioritised` → `Dispatched` → `In 
 
 ### `POST /api/incidents`
 - **Auth:** `Reporter`
+- **Content-Type:** `application/json` OR `multipart/form-data` (with `images` field accepting up to 5 JPEG/PNG/WebP photographs, max 5MB each; `location` passed as JSON string in multipart mode)
 - **Request Body:**
 ```json
 {
@@ -158,7 +164,7 @@ Lifecycle: `Reported` → `Reviewed` → `Prioritised` → `Dispatched` → `In 
   }
 }
 ```
-- **Response (`201`):** Incident created with initial `status: "Reported"`.
+- **Response (`201`):** Incident created with initial `status: "Reported"` and uploaded Cloudinary `images` metadata (`url`, `publicId`).
 
 ### `GET /api/incidents`
 - **Auth:** Authenticated (Role-scoped: `Reporter` sees own incidents; `Responder` sees incidents assigned to their team; `Coordinator` sees all)
@@ -188,6 +194,10 @@ Lifecycle: `Reported` → `Reviewed` → `Prioritised` → `Dispatched` → `In 
 ### `PATCH /api/incidents/:id/status`
 - **Auth:** `Responder` (member of `assignedTeam`; `Dispatched` → `In Progress` → `Resolved`)
 - **Request Body:** `{ "status": "In Progress", "note": "On scene" }`
+
+### `POST /api/incidents/:id/progress`
+- **Auth:** `Coordinator` or `Responder` (member of `assignedTeam`)
+- **Request Body:** `{ "note": "Perimeter secured, awaiting ConEd." }`
 
 ---
 
@@ -241,4 +251,42 @@ Lifecycle: `Reported` → `Reviewed` → `Prioritised` → `Dispatched` → `In 
 ### `PATCH /api/assignments/:id/status`
 - **Auth:** `Responder` (`Assigned` → `Active` → `Completed`) or `Coordinator` (`Assigned` → `Cancelled`)
 - **Request Body:** `{ "status": "Active" | "Completed" | "Cancelled", "notes": "Optional note" }`
+
+---
+
+## 7. Public Config & Notification APIs
+
+### `GET /api/config/public`
+- **Auth:** Public
+- **Response (`200`):** Returns `{ "mapboxPublicToken": "...", "mapboxConfigured": true|false, "googleOAuthConfigured": true|false, "cloudinaryConfigured": true|false }` (never exposes secret keys).
+
+### `GET /api/notifications`
+- **Auth:** Authenticated
+- **Query Params:** `unreadOnly` (`true`), `page`, `limit`
+- **Response (`200`):** Returns user's notifications sorted newest first, plus `meta.unreadCount`.
+
+### `PATCH /api/notifications/:id/read`
+- **Auth:** Authenticated (recipient only)
+- **Response (`200`):** Marks notification read and returns updated `meta.unreadCount`.
+
+### `PATCH /api/notifications/read-all`
+- **Auth:** Authenticated
+- **Response (`200`):** Marks all unread notifications for the user as read.
+
+### `DELETE /api/notifications/:id`
+- **Auth:** Authenticated (recipient only)
+- **Response (`200`):** Deletes the notification and returns updated `meta.unreadCount`.
+
+---
+
+## 8. Role-Scoped API Aliases & Socket.IO Notifications
+
+- **Role-Prefixed REST Routes** (`401` if unauthenticated, `403` for any other role):
+  - `/api/reporter/incidents`, `/api/reporter/notifications` (`Reporter` only)
+  - `/api/coordinator/incidents`, `/api/coordinator/teams`, `/api/coordinator/assignments`, `/api/coordinator/users`, `/api/coordinator/notifications` (`Coordinator` only)
+  - `/api/responder/incidents`, `/api/responder/teams`, `/api/responder/assignments`, `/api/responder/notifications` (`Responder` only)
+- **Socket.IO Real-Time Channel (`/socket.io/`):**
+  - Authenticates using the server-side `express-session` + Passport session cookie (`osny.sid`). Unauthenticated or inactive connections are rejected.
+  - Clients are automatically placed in their own server-controlled room (`user:<userId>`); arbitrary client room join/subscribe events emit `security:error` (`FORBIDDEN_ROOM_ACTION`).
+  - Events emitted strictly to intended recipients: `notification:new`, `notification:read`, `notification:read-all`, `notification:deleted`.
 

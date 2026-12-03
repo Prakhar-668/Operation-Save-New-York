@@ -44,8 +44,18 @@ const getEnv = () => {
   const googleClientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
   const googleCallbackUrl =
     process.env.GOOGLE_CALLBACK_URL || `http://localhost:${port}/api/auth/google/callback`;
-  const isPlaceholderGoogleCred = (val) =>
-    !val || val.startsWith('your_') || val === 'mock-client-id' || val === 'mock-client-secret';
+  const isPlaceholderCred = (val) =>
+    !val || val.startsWith('your_') || val.startsWith('replace_') || val === 'mock-client-id' || val === 'mock-client-secret';
+
+  const cloudinaryCloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+  const cloudinaryApiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
+  const cloudinaryApiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
+
+  const mapboxPublicToken = (process.env.MAPBOX_PUBLIC_TOKEN || '').trim();
+  const safeMapboxPublicToken =
+    !isPlaceholderCred(mapboxPublicToken) && !mapboxPublicToken.startsWith('sk.')
+      ? mapboxPublicToken
+      : '';
 
   return {
     NODE_ENV: nodeEnv,
@@ -60,7 +70,16 @@ const getEnv = () => {
     GOOGLE_CLIENT_SECRET: googleClientSecret,
     GOOGLE_CALLBACK_URL: googleCallbackUrl,
     IS_GOOGLE_OAUTH_CONFIGURED:
-      !isPlaceholderGoogleCred(googleClientId) && !isPlaceholderGoogleCred(googleClientSecret),
+      !isPlaceholderCred(googleClientId) && !isPlaceholderCred(googleClientSecret),
+    CLOUDINARY_CLOUD_NAME: cloudinaryCloudName,
+    CLOUDINARY_API_KEY: cloudinaryApiKey,
+    CLOUDINARY_API_SECRET: cloudinaryApiSecret,
+    IS_CLOUDINARY_CONFIGURED:
+      !isPlaceholderCred(cloudinaryCloudName) &&
+      !isPlaceholderCred(cloudinaryApiKey) &&
+      !isPlaceholderCred(cloudinaryApiSecret),
+    MAPBOX_PUBLIC_TOKEN: safeMapboxPublicToken,
+    IS_MAPBOX_CONFIGURED: Boolean(safeMapboxPublicToken),
   };
 };
 

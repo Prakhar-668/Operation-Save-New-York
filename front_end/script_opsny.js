@@ -9,6 +9,20 @@
   const BOROUGHS = ['Manhattan', 'Brooklyn', 'Queens', 'Bronx', 'Staten Island', 'Other'];
   const TEAM_TYPES = ['Fire', 'Medical', 'Police', 'Rescue', 'Hazmat', 'Utility', 'General'];
   const TEAM_STATUSES = ['Available', 'Dispatched', 'Busy', 'Offline'];
+  const CATEGORY_ICONS = {
+    Fire: '🔥',
+    Medical: '🏥',
+    Crime: '🚨',
+    Traffic: '🚗',
+    'Natural Disaster': '🌪️',
+    Infrastructure: '🏗️',
+    Hazmat: '☣️',
+    Other: '📍',
+  };
+  const NYC_CENTER = [-73.9857, 40.7484];
+  const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+  const MAX_IMAGE_COUNT = 5;
 
   // Geographic sector anchor centers on the SVG canvas (viewBox 680x380)
   const BOROUGH_SVG_CENTERS = {
@@ -22,7 +36,17 @@
 
   const state = {
     apiOnline: false,
+    csrfToken: '',
+    currentRoute: '/',
+    isNotFoundRoute: false,
+    pendingRedirect: null,
+    notifFilter: 'all',
+    socket: null,
+    socketConnected: false,
     googleOAuthConfigured: false,
+    mapboxPublicToken: '',
+    mapboxConfigured: false,
+    cloudinaryConfigured: false,
     currentUser: null,
     workspaceRole: 'Reporter',
     coordSubTab: 'incidents',
@@ -51,12 +75,40 @@
     respondersList: [],
     userFilters: { role: '', isActive: '', search: '', page: 1, limit: 20 },
 
+    notifications: [],
+    unreadNotificationCount: 0,
+    knownNotificationIds: new Set(),
+    notifSeeded: false,
+    notifPanelOpen: false,
+
+    selectedFiles: [],
+    activeRoute: null,
+
     dismissedSevereIds: new Set(),
     knownSevereIds: new Set(),
     profileDirty: false,
     pollTimer: null,
     isSyncing: false,
   };
+
+  const mapState = {
+    trackerMap: null,
+    trackerMarkers: [],
+    lastFlownIncidentId: null,
+    pickerMap: null,
+    pickerMarker: null,
+    respMap: null,
+    respMarkers: [],
+  };
+
+  function closeOpenMapPopups() {
+    [...mapState.trackerMarkers, ...mapState.respMarkers].forEach((marker) => {
+      const popup = marker.getPopup?.();
+      if (popup?.isOpen?.()) {
+        marker.togglePopup();
+      }
+    });
+  }
 
   function resetAllFilters() {
     state.incidentFilters = { status: '', category: '', severity: '', priority: '', borough: '', page: 1, limit: 20 };
@@ -91,6 +143,18 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function safeHttpUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    try {
+      const parsed = new URL(trimmed, window.location.origin);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : '';
+    } catch {
+      return '';
+    }
   }
 
   function shortId(id) {
@@ -174,19 +238,60 @@
   }
 
   // =========================================================
-  // HTTP API Client
+  // HTTP API Client (Session Cookies + CSRF Protection)
   // =========================================================
 
-  async function apiRequest(path, { method = 'GET', body } = {}) {
+  function getCookieValue(name) {
+    const prefix = `${name}=`;
+    const parts = document.cookie ? document.cookie.split(';') : [];
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        return decodeURIComponent(trimmed.slice(prefix.length));
+      }
+    }
+    return '';
+  }
+
+  async function ensureCsrfToken() {
+    if (state.csrfToken) return state.csrfToken;
+    const fromCookie = getCookieValue('osny.xsrf');
+    if (fromCookie) {
+      state.csrfToken = fromCookie;
+      return state.csrfToken;
+    }
+    try {
+      const res = await fetch('/api/auth/csrf', { credentials: 'include' });
+      const data = await res.json();
+      if (data?.data?.csrfToken) {
+        state.csrfToken = data.data.csrfToken;
+      }
+    } catch {
+      // Request below will report server reachability if down
+    }
+    return state.csrfToken;
+  }
+
+  async function apiRequest(path, { method = 'GET', body, _retriedCsrf = false } = {}) {
+    const upperMethod = String(method || 'GET').toUpperCase();
     const headers = {};
     let payload;
-    if (body !== undefined) {
+    if (body instanceof FormData) {
+      payload = body;
+    } else if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
       payload = JSON.stringify(body);
     }
 
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(upperMethod)) {
+      const token = await ensureCsrfToken();
+      if (token) {
+        headers['X-CSRF-Token'] = token;
+      }
+    }
+
     const res = await fetch(path, {
-      method,
+      method: upperMethod,
       headers,
       body: payload,
       credentials: 'include',
@@ -198,6 +303,17 @@
       json = text ? JSON.parse(text) : null;
     } catch {
       json = null;
+    }
+
+    if (
+      res.status === 403 &&
+      !_retriedCsrf &&
+      json?.message &&
+      json.message.toLowerCase().includes('csrf')
+    ) {
+      state.csrfToken = '';
+      await ensureCsrfToken();
+      return apiRequest(path, { method, body, _retriedCsrf: true });
     }
 
     if (!res.ok) {
@@ -214,6 +330,10 @@
       err.status = res.status;
       err.errors = Array.isArray(json?.errors) ? json.errors : null;
       throw err;
+    }
+
+    if (json?.data?.csrfToken) {
+      state.csrfToken = json.data.csrfToken;
     }
 
     return json;
@@ -358,6 +478,11 @@
         state.assignments = [];
         state.users = [];
         state.respondersList = [];
+        state.notifications = [];
+        state.unreadNotificationCount = 0;
+        state.knownNotificationIds.clear();
+        state.notifSeeded = false;
+        state.activeRoute = null;
         state.selectedIncidentId = null;
         state.selectedIncidentDetail = null;
         renderAll();
@@ -400,7 +525,9 @@
         tasks.push(Promise.resolve(null), Promise.resolve(null));
       }
 
-      const [incRes, overviewRes, teamsRes, allTeamsRes, assignRes, usersRes, respondersRes] =
+      tasks.push(apiRequest('/api/notifications?limit=30').catch(() => null));
+
+      const [incRes, overviewRes, teamsRes, allTeamsRes, assignRes, usersRes, respondersRes, notifRes] =
         await Promise.all(tasks);
 
       state.incidents = incRes?.data?.incidents || [];
@@ -425,6 +552,25 @@
       state.users = usersRes?.data?.users || [];
       state.usersMeta = usersRes?.meta || { page: 1, limit: 20, total: state.users.length, totalPages: 1 };
       state.respondersList = respondersRes?.data?.users || [];
+
+      if (notifRes?.data?.notifications) {
+        const list = notifRes.data.notifications;
+        state.notifications = list;
+        state.unreadNotificationCount = notifRes.meta?.unreadCount ?? list.filter((n) => !n.isRead).length;
+        if (!state.notifSeeded) {
+          list.forEach((n) => state.knownNotificationIds.add(n._id));
+          state.notifSeeded = true;
+        } else {
+          list.forEach((n) => {
+            if (!state.knownNotificationIds.has(n._id)) {
+              state.knownNotificationIds.add(n._id);
+              if (!n.isRead) {
+                pushToast({ title: n.title, body: n.message });
+              }
+            }
+          });
+        }
+      }
 
       const existsInFeed =
         state.selectedIncidentId &&
@@ -465,15 +611,112 @@
 
   function handleSessionExpired() {
     if (!state.currentUser) return;
+    disconnectSocketClient();
     state.currentUser = null;
     state.profileDirty = false;
+    state.notifications = [];
+    state.unreadNotificationCount = 0;
+    state.knownNotificationIds.clear();
+    state.notifSeeded = false;
+    state.notifPanelOpen = false;
+    state.activeRoute = null;
     resetAllFilters();
     stopPolling();
+    const currentPath = normalizeRoutePath(window.location.pathname);
+    if (getRequiredRoleForPath(currentPath)) {
+      state.pendingRedirect = currentPath;
+      navigateTo(`/login?redirect=${encodeURIComponent(currentPath)}`, { replace: true });
+    }
     renderAll();
     pushToast({
       title: 'Session Required',
       body: 'Your session ended or expired. Please sign in again.',
     });
+  }
+
+  function connectSocketClient() {
+    if (!window.io || !state.currentUser) return;
+    if (state.socket?.connected) return;
+    disconnectSocketClient();
+
+    const socket = window.io({
+      withCredentials: true,
+      reconnectionAttempts: 5,
+    });
+
+    socket.on('connect', () => {
+      state.socketConnected = true;
+    });
+
+    socket.on('disconnect', () => {
+      state.socketConnected = false;
+    });
+
+    socket.on('connect_error', () => {
+      state.socketConnected = false;
+    });
+
+    socket.on('notification:new', async (payload) => {
+      const notif = payload?.notification;
+      if (notif?._id && !state.knownNotificationIds.has(notif._id)) {
+        state.knownNotificationIds.add(notif._id);
+        state.notifications = [notif, ...state.notifications];
+        if (typeof payload.unreadCount === 'number') {
+          state.unreadNotificationCount = payload.unreadCount;
+        } else {
+          state.unreadNotificationCount = state.notifications.filter((n) => !n.isRead).length;
+        }
+        renderNotifications();
+        renderNotificationsDesk();
+        pushToast({ title: notif.title, body: notif.message });
+      }
+      await syncAllData({ silent: true });
+    });
+
+    socket.on('notification:read', (payload) => {
+      if (payload?.notificationId) {
+        state.notifications = state.notifications.map((n) =>
+          n._id === payload.notificationId ? { ...n, isRead: true } : n
+        );
+      }
+      if (typeof payload?.unreadCount === 'number') {
+        state.unreadNotificationCount = payload.unreadCount;
+      }
+      renderNotifications();
+      renderNotificationsDesk();
+    });
+
+    socket.on('notification:read-all', () => {
+      state.notifications = state.notifications.map((n) => ({ ...n, isRead: true }));
+      state.unreadNotificationCount = 0;
+      renderNotifications();
+      renderNotificationsDesk();
+    });
+
+    socket.on('notification:deleted', (payload) => {
+      if (payload?.notificationId) {
+        state.notifications = state.notifications.filter((n) => n._id !== payload.notificationId);
+      }
+      if (typeof payload?.unreadCount === 'number') {
+        state.unreadNotificationCount = payload.unreadCount;
+      }
+      renderNotifications();
+      renderNotificationsDesk();
+    });
+
+    state.socket = socket;
+  }
+
+  function disconnectSocketClient() {
+    state.socketConnected = false;
+    if (state.socket) {
+      try {
+        state.socket.disconnect();
+      } catch {
+        // Ignore socket teardown error
+      }
+      state.socket = null;
+    }
   }
 
   async function refreshMyProfile() {
@@ -585,34 +828,51 @@
     const navTeamsLink = $('#nav-teams-link');
     const canViewTeams =
       state.currentUser && ['Coordinator', 'Responder'].includes(state.currentUser.role);
-    if (navTeamsLink) {
-      navTeamsLink.classList.toggle('hidden', !canViewTeams);
-    }
-
-    if (state.currentUser) {
-      $('#auth-logged-out').classList.add('hidden');
-      $('#auth-logged-in').classList.remove('hidden');
-      $('#user-display-name').textContent = state.currentUser.name || 'User';
-      $('#user-auth-method').textContent =
-        state.currentUser.authProvider === 'google' ? 'Google Sign-In' : 'Email & Password';
-
-      const pill = $('#user-role-pill');
-      pill.textContent = state.currentUser.role;
-      pill.className = `role-pill role-${state.currentUser.role}`;
-      $('#tab-profile-desk').classList.remove('hidden');
-      if (heroAuthBtn) {
-        heroAuthBtn.textContent = `Open ${state.currentUser.role} Desk`;
+      if (navTeamsLink) {
+        navTeamsLink.classList.toggle('hidden', !canViewTeams);
+        navTeamsLink.href = state.currentUser?.role === 'Coordinator' ? '/coordinator/teams' : '/responder/team';
       }
-    } else {
-      $('#auth-logged-out').classList.remove('hidden');
-      $('#auth-logged-in').classList.add('hidden');
-      $('#tab-profile-desk').classList.add('hidden');
-      const syncLabel = $('#last-sync-label');
-      if (syncLabel) syncLabel.textContent = '';
-      if (heroAuthBtn) {
-        heroAuthBtn.textContent = 'Sign In / Register';
+      const navTrackerLink = $('#nav-tracker-link');
+      const navWorkspaceLink = $('#nav-workspace-link');
+      if (state.currentUser) {
+        if (navWorkspaceLink) navWorkspaceLink.href = getDefaultDashboardPath(state.currentUser.role);
+        if (navTrackerLink) {
+          navTrackerLink.href =
+            state.currentUser.role === 'Reporter'
+              ? '/reporter/track'
+              : `${getDefaultDashboardPath(state.currentUser.role)}#tracker-section`;
+        }
+      } else {
+        if (navWorkspaceLink) navWorkspaceLink.href = '/login';
+        if (navTrackerLink) navTrackerLink.href = '/#tracker-section';
       }
-    }
+
+      if (state.currentUser) {
+        $('#auth-logged-out').classList.add('hidden');
+        $('#auth-logged-in').classList.remove('hidden');
+        $('#user-display-name').textContent = state.currentUser.name || 'User';
+        $('#user-auth-method').textContent =
+          state.currentUser.authProvider === 'google' ? 'Google Sign-In' : 'Email & Password';
+
+        const pill = $('#user-role-pill');
+        pill.textContent = state.currentUser.role;
+        pill.className = `role-pill role-${state.currentUser.role}`;
+        $('#tab-profile-desk').classList.remove('hidden');
+        $('#tab-notifications-desk')?.classList.remove('hidden');
+        if (heroAuthBtn) {
+          heroAuthBtn.textContent = `Open ${state.currentUser.role} Desk`;
+        }
+      } else {
+        $('#auth-logged-out').classList.remove('hidden');
+        $('#auth-logged-in').classList.add('hidden');
+        $('#tab-profile-desk').classList.add('hidden');
+        $('#tab-notifications-desk')?.classList.add('hidden');
+        const syncLabel = $('#last-sync-label');
+        if (syncLabel) syncLabel.textContent = '';
+        if (heroAuthBtn) {
+          heroAuthBtn.textContent = 'Sign In / Register';
+        }
+      }
   }
 
   function renderIncidentList() {
@@ -698,6 +958,12 @@
       $('#track-unit-meta').textContent = 'Dispatch and verification details appear here.';
       actionsEl.innerHTML = '';
       $('#track-timeline').innerHTML = `<li class="muted-text">No progress updates yet.</li>`;
+      const photosWrap = $('#track-photos-wrap');
+      const photosGrid = $('#track-photos');
+      const photosCount = $('#track-photos-count');
+      if (photosWrap) photosWrap.classList.add('hidden');
+      if (photosGrid) photosGrid.innerHTML = '';
+      if (photosCount) photosCount.textContent = '0 photos';
       if (repSummary) repSummary.textContent = 'None selected';
       return;
     }
@@ -834,9 +1100,175 @@
         })
         .join('');
     }
+
+    // Incident Photographs Strip
+    const photosWrap = $('#track-photos-wrap');
+    const photosGrid = $('#track-photos');
+    const photosCount = $('#track-photos-count');
+    const imgs = Array.isArray(inc.images) ? inc.images : [];
+    if (photosWrap && photosGrid) {
+      if (imgs.length > 0) {
+        photosWrap.classList.remove('hidden');
+        if (photosCount) photosCount.textContent = `${imgs.length} photo${imgs.length === 1 ? '' : 's'}`;
+        photosGrid.innerHTML = imgs
+          .map((img, idx) => {
+            const safeUrl = safeHttpUrl(img.url);
+            if (!safeUrl) return '';
+            return `
+            <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="incident-photo-thumb" title="View full photograph">
+              <img src="${escapeHtml(safeUrl)}" alt="Incident photograph ${idx + 1}" loading="lazy" />
+            </a>
+          `;
+          })
+          .join('');
+      } else {
+        photosWrap.classList.add('hidden');
+        photosGrid.innerHTML = '';
+      }
+    }
+
+    // Add "Full Details", "Change Priority", and "Post Update" tracker quick actions
+    if (role === 'Coordinator') {
+      if (['Prioritised', 'Dispatched', 'In Progress'].includes(inc.status)) {
+        actionsEl.insertAdjacentHTML(
+          'beforeend',
+          `<button type="button" class="btn btn-ghost btn-xs" data-prioritise-inc="${escapeHtml(inc._id)}">Change Priority</button>`
+        );
+      }
+      if (inc.status !== 'Resolved') {
+        actionsEl.insertAdjacentHTML(
+          'beforeend',
+          `<button type="button" class="btn btn-ghost btn-xs" data-progress-inc="${escapeHtml(inc._id)}">Post Update</button>`
+        );
+      }
+    } else if (role === 'Responder' && inc.status !== 'Resolved') {
+      actionsEl.insertAdjacentHTML(
+        'beforeend',
+        `<button type="button" class="btn btn-ghost btn-xs" data-progress-inc="${escapeHtml(inc._id)}">Post Progress Note</button>`
+      );
+    }
+    actionsEl.insertAdjacentHTML(
+      'beforeend',
+      `<button type="button" class="btn btn-ghost btn-xs" data-view-inc-detail="${escapeHtml(inc._id)}">Full Details</button>`
+    );
+  }
+
+  function getIncidentMarkerColor(inc) {
+    if (inc.status === 'Resolved') return '#10b981';
+    if (inc.priority === 'Urgent' || inc.severity === 'Critical') return '#ef4444';
+    if (inc.priority === 'High' || inc.severity === 'High') return '#f59e0b';
+    if (inc.priority === 'Low' || inc.severity === 'Low') return '#64748b';
+    return '#3b82f6';
+  }
+
+  function getIncidentLngLat(inc) {
+    const coords = inc?.location?.coordinates;
+    if (
+      coords &&
+      typeof coords.lng === 'number' &&
+      typeof coords.lat === 'number' &&
+      !Number.isNaN(coords.lng) &&
+      !Number.isNaN(coords.lat)
+    ) {
+      return [coords.lng, coords.lat];
+    }
+    const boroughFallbacks = {
+      Manhattan: [-73.9712, 40.7831],
+      Brooklyn: [-73.9442, 40.6782],
+      Queens: [-73.7949, 40.7282],
+      Bronx: [-73.8648, 40.8448],
+      'Staten Island': [-74.1502, 40.5795],
+      Other: NYC_CENTER,
+    };
+    return boroughFallbacks[inc?.location?.borough] || NYC_CENTER;
+  }
+
+  function buildMapPopupHtml(inc, role) {
+    const icon = CATEGORY_ICONS[inc.category] || '📍';
+    const reporterHtml =
+      role === 'Coordinator' && inc.reporter
+        ? `<div><strong>Reporter:</strong> ${escapeHtml(inc.reporter.name || 'Citizen')}${
+            inc.reporter.email ? ` (${escapeHtml(inc.reporter.email)})` : ''
+          }${inc.reporter.profile?.phone ? ` • ${escapeHtml(inc.reporter.profile.phone)}` : ''}</div>`
+        : '';
+    const imgs = Array.isArray(inc.images) ? inc.images.slice(0, 3) : [];
+    const thumbsHtml = imgs.length
+      ? `<div class="mbx-popup-thumbs">${imgs
+          .map((img) => {
+            const safeUrl = safeHttpUrl(img.url);
+            return safeUrl
+              ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(
+                  safeUrl
+                )}" alt="Incident photo" /></a>`
+              : '';
+          })
+          .join('')}</div>`
+      : '';
+    const descPreview = inc.description
+      ? `<div>${escapeHtml(inc.description.length > 110 ? `${inc.description.slice(0, 110)}…` : inc.description)}</div>`
+      : '';
+
+    const actionBtns = [`<button type="button" class="btn btn-ghost btn-xs" data-view-inc-detail="${escapeHtml(inc._id)}">Full Details</button>`];
+    if (role === 'Coordinator') {
+      if (inc.status === 'Reported') {
+        actionBtns.push(`<button type="button" class="btn btn-primary btn-xs" data-review-inc="${escapeHtml(inc._id)}">Review</button>`);
+      } else if (inc.status === 'Reviewed') {
+        actionBtns.push(`<button type="button" class="btn btn-primary btn-xs" data-prioritise-inc="${escapeHtml(inc._id)}">Prioritise</button>`);
+      } else if (inc.status === 'Prioritised') {
+        actionBtns.push(`<button type="button" class="btn btn-primary btn-xs" data-dispatch-inc="${escapeHtml(inc._id)}">Assign Team</button>`);
+      }
+    } else if (role === 'Responder' && inc.status !== 'Resolved') {
+      actionBtns.push(`<button type="button" class="btn btn-primary btn-xs" data-navigate-inc="${escapeHtml(inc._id)}">Directions</button>`);
+    }
+
+    return `
+      <div class="mbx-popup">
+        <div class="mbx-popup-title">${icon} ${escapeHtml(inc.title)}</div>
+        <div class="mbx-popup-meta">
+          <div><strong>Category:</strong> ${escapeHtml(inc.category)} &bull; <strong>Priority:</strong> ${escapeHtml(
+      inc.priority || 'Unassigned'
+    )} &bull; <strong>Status:</strong> ${escapeHtml(inc.status)}</div>
+          <div><strong>Location:</strong> ${escapeHtml(inc.location?.address || '--')}, ${escapeHtml(
+      inc.location?.borough || 'NYC'
+    )}</div>
+          ${reporterHtml}
+          ${descPreview}
+        </div>
+        ${thumbsHtml}
+        <div class="action-stack" style="margin-top:0.35rem">${actionBtns.join('')}</div>
+      </div>
+    `;
   }
 
   function renderNYCMap() {
+    const mbxNotice = $('#nyc-mapbox-notice');
+    const mbxWrap = $('#nyc-mapbox-wrap');
+    const svgStage = $('#nyc-svg-stage');
+    const useMapbox = Boolean(state.mapboxConfigured && state.mapboxPublicToken && window.mapboxgl);
+
+    if (useMapbox) {
+      if (mbxNotice) {
+        mbxNotice.classList.add('hidden');
+        mbxNotice.textContent = '';
+      }
+      if (mbxWrap) mbxWrap.classList.remove('hidden');
+      if (svgStage) svgStage.classList.add('hidden');
+      renderTrackerMapbox();
+      return;
+    }
+
+    if (mbxWrap) mbxWrap.classList.add('hidden');
+    if (svgStage) svgStage.classList.remove('hidden');
+    if (mbxNotice) {
+      if (state.currentUser) {
+        mbxNotice.textContent =
+          'Interactive tactical map active. Add MAPBOX_PUBLIC_TOKEN in server/.env to enable live Mapbox vector tiles and driving directions.';
+        mbxNotice.classList.remove('hidden');
+      } else {
+        mbxNotice.classList.add('hidden');
+      }
+    }
+
     const routeLayer = $('#nyc-route-layer');
     const unitsLayer = $('#nyc-units-layer');
     const incLayer = $('#nyc-incidents-layer');
@@ -893,14 +1325,7 @@
         const pt = getIncidentSvgPoint(inc);
         const isSelected = inc._id === state.selectedIncidentId;
         const isSevere = inc.severity === 'Critical' || inc.priority === 'Urgent';
-        const color =
-          inc.status === 'Resolved'
-            ? '#10b981'
-            : isSevere
-            ? '#ef4444'
-            : inc.severity === 'High' || inc.priority === 'High'
-            ? '#f59e0b'
-            : '#3b82f6';
+        const color = getIncidentMarkerColor(inc);
 
         return `
           <g class="map-pin-group" data-select-incident="${escapeHtml(inc._id)}" transform="translate(${pt.x}, ${pt.y})">
@@ -916,6 +1341,436 @@
         `;
       })
       .join('');
+  }
+
+  function activateFallbackTrackerMap(reason) {
+    const notice = $('#nyc-mapbox-notice');
+    if (notice) {
+      notice.textContent = reason;
+      notice.classList.remove('hidden');
+    }
+    $('#nyc-mapbox-wrap')?.classList.add('hidden');
+    $('#nyc-svg-stage')?.classList.remove('hidden');
+    renderSvgOverviewMap();
+  }
+
+  function renderTrackerMapbox() {
+    const container = $('#nyc-mapbox');
+    if (!container || !window.mapboxgl || !state.mapboxPublicToken) return;
+
+    try {
+      window.mapboxgl.accessToken = state.mapboxPublicToken;
+      if (!mapState.trackerMap) {
+        mapState.trackerMap = new window.mapboxgl.Map({
+          container,
+          style: 'mapbox://styles/mapbox/dark-v11',
+          center: NYC_CENTER,
+          zoom: 10.6,
+        });
+        mapState.trackerMap.addControl(new window.mapboxgl.NavigationControl(), 'top-right');
+        mapState.trackerMap.on('error', (evt) => {
+          const status = evt?.error?.status;
+          if (status === 401 || status === 403 || !mapState.trackerMap?.isStyleLoaded()) {
+            activateFallbackTrackerMap(
+              `Mapbox encountered a map loading error${status ? ` (HTTP ${status})` : ''}. Using fallback map.`
+            );
+          }
+        });
+      } else {
+        requestAnimationFrame(() => mapState.trackerMap?.resize());
+      }
+    } catch (err) {
+      activateFallbackTrackerMap(`Mapbox failed to initialize (${err.message}). Using fallback map.`);
+      return;
+    }
+
+    let openPopupIncidentId = null;
+    mapState.trackerMarkers.forEach((m) => {
+      if (m.getPopup?.()?.isOpen?.()) {
+        openPopupIncidentId = m._osnyIncidentId || null;
+      }
+      m.remove();
+    });
+    mapState.trackerMarkers = [];
+
+    if (!state.currentUser) {
+      mapState.lastFlownIncidentId = null;
+      return;
+    }
+
+    const role = state.currentUser.role;
+    state.overviewIncidents.forEach((inc) => {
+      const lngLat = getIncidentLngLat(inc);
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = `mbx-marker${inc._id === state.selectedIncidentId ? ' selected' : ''}`;
+      el.style.backgroundColor = getIncidentMarkerColor(inc);
+      el.textContent = CATEGORY_ICONS[inc.category] || '📍';
+      el.setAttribute('aria-label', `${inc.title} (${inc.status})`);
+
+      el.addEventListener('click', async () => {
+        state.selectedIncidentId = inc._id;
+        mapState.lastFlownIncidentId = inc._id;
+        mapState.trackerMarkers.forEach((m) => {
+          m.getElement()?.classList.toggle('selected', m._osnyIncidentId === inc._id);
+        });
+        await loadIncidentDetail(inc._id);
+        renderDeliveryTracker();
+        renderIncidentList();
+        renderTeamsPanel();
+      });
+
+      const popup = new window.mapboxgl.Popup({ offset: 18, maxWidth: '320px' }).setHTML(
+        buildMapPopupHtml(inc, role)
+      );
+
+      const marker = new window.mapboxgl.Marker({ element: el })
+        .setLngLat(lngLat)
+        .setPopup(popup)
+        .addTo(mapState.trackerMap);
+
+      marker._osnyIncidentId = inc._id;
+      if (openPopupIncidentId && inc._id === openPopupIncidentId) {
+        marker.togglePopup();
+      }
+      mapState.trackerMarkers.push(marker);
+    });
+
+    if (state.selectedIncidentDetail) {
+      if (state.selectedIncidentId !== mapState.lastFlownIncidentId) {
+        mapState.lastFlownIncidentId = state.selectedIncidentId;
+        const selectedLngLat = getIncidentLngLat(state.selectedIncidentDetail);
+        mapState.trackerMap.flyTo({ center: selectedLngLat, zoom: 12.2, essential: true });
+      }
+    } else {
+      mapState.lastFlownIncidentId = null;
+    }
+  }
+
+  function renderReporterLocationPickerFallback() {
+    const container = $('#reporter-picker-map');
+    if (!container || mapState.pickerMap) return;
+
+    container.innerHTML = `
+      <svg id="fallback-picker-svg" viewBox="0 0 680 380" class="nyc-sector-svg" style="cursor:crosshair" xmlns="http://www.w3.org/2000/svg">
+        <rect width="680" height="380" fill="#070d19" />
+        <path class="borough-shape" d="M 295 24 L 445 20 L 470 96 L 340 112 L 295 82 Z" />
+        <text x="372" y="68" class="borough-label">BRONX</text>
+        <path class="borough-shape" d="M 225 65 L 270 55 L 268 188 L 222 252 L 200 245 L 210 140 Z" />
+        <text x="234" y="165" class="borough-label" transform="rotate(-76 234 165)">MANHATTAN</text>
+        <path class="borough-shape" d="M 295 132 L 545 104 L 595 225 L 440 278 L 325 225 Z" />
+        <text x="455" y="185" class="borough-label">QUEENS</text>
+        <path class="borough-shape" d="M 245 220 L 350 232 L 420 285 L 360 356 L 228 338 L 218 268 Z" />
+        <text x="308" y="298" class="borough-label">BROOKLYN</text>
+        <path class="borough-shape" d="M 55 258 L 152 246 L 166 322 L 84 360 L 42 320 Z" />
+        <text x="104" y="308" class="borough-label">STATEN ISLAND</text>
+        <g id="fallback-picker-pin"></g>
+      </svg>
+    `;
+
+    const svg = $('#fallback-picker-svg');
+    if (svg) {
+      svg.addEventListener('click', (e) => {
+        if (state.currentUser?.role !== 'Reporter') return;
+        const rect = svg.getBoundingClientRect();
+        const svgX = ((e.clientX - rect.left) / rect.width) * 680;
+        const svgY = ((e.clientY - rect.top) / rect.height) * 380;
+        const nx = (svgX - 45) / 555;
+        const ny = (svgY - 22) / 333;
+        const lng = Number((-74.26 + nx * (-73.7 - -74.26)).toFixed(6));
+        const lat = Number((40.92 - ny * (40.92 - 40.49)).toFixed(6));
+        setReporterPinCoordinates(lat, lng, { lookupAddress: false });
+      });
+    }
+    updateFallbackPickerPin();
+  }
+
+  function updateFallbackPickerPin() {
+    const pinGroup = $('#fallback-picker-pin');
+    if (!pinGroup) return;
+    const rawLat = $('#inc-lat')?.value.trim();
+    const rawLng = $('#inc-lng')?.value.trim();
+    if (!rawLat || !rawLng) {
+      pinGroup.innerHTML = '';
+      return;
+    }
+    const lat = Number(rawLat);
+    const lng = Number(rawLng);
+    if (Number.isNaN(lat) || Number.isNaN(lng)) {
+      pinGroup.innerHTML = '';
+      return;
+    }
+    const pt = getIncidentSvgPoint({ location: { coordinates: { lat, lng } } });
+    pinGroup.innerHTML = `
+      <circle cx="${pt.x}" cy="${pt.y}" r="14" fill="rgba(239,68,68,0.28)" stroke="#ef4444" stroke-width="1.5" />
+      <circle cx="${pt.x}" cy="${pt.y}" r="6" fill="#ef4444" stroke="#ffffff" stroke-width="2" />
+    `;
+  }
+
+  async function reverseGeocodeCoords(lat, lng) {
+    if (!state.mapboxConfigured || !state.mapboxPublicToken) return;
+    try {
+      const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(
+        lng
+      )},${encodeURIComponent(lat)}.json?access_token=${encodeURIComponent(
+        state.mapboxPublicToken
+      )}&limit=1`;
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const data = await res.json();
+      const feat = data?.features?.[0];
+      if (!feat) return;
+
+      const addrEl = $('#inc-address');
+      if (addrEl && !addrEl.value.trim() && feat.place_name) {
+        addrEl.value = feat.place_name.slice(0, 300);
+      }
+
+      const contextText = [feat.place_name, ...(feat.context || []).map((c) => c.text)].join(' ').toLowerCase();
+      const boroughEl = $('#inc-borough');
+      if (boroughEl) {
+        if (contextText.includes('manhattan') || contextText.includes('new york county')) {
+          boroughEl.value = 'Manhattan';
+        } else if (contextText.includes('brooklyn') || contextText.includes('kings county')) {
+          boroughEl.value = 'Brooklyn';
+        } else if (contextText.includes('queens')) {
+          boroughEl.value = 'Queens';
+        } else if (contextText.includes('bronx')) {
+          boroughEl.value = 'Bronx';
+        } else if (contextText.includes('staten island') || contextText.includes('richmond')) {
+          boroughEl.value = 'Staten Island';
+        }
+      }
+    } catch {
+      // Geocoding is optional enhancement; ignore transient failures
+    }
+  }
+
+  function setReporterPinCoordinates(lat, lng, { lookupAddress = true } = {}) {
+    const latInput = $('#inc-lat');
+    const lngInput = $('#inc-lng');
+    if (latInput) latInput.value = Number(lat).toFixed(6);
+    if (lngInput) lngInput.value = Number(lng).toFixed(6);
+
+    const status = $('#reporter-picker-status');
+    if (status) {
+      status.textContent = `Pinned GPS: ${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`;
+    }
+
+    if (mapState.pickerMap && window.mapboxgl) {
+      if (!mapState.pickerMarker) {
+        mapState.pickerMarker = new window.mapboxgl.Marker({ color: '#ef4444', draggable: true })
+          .setLngLat([lng, lat])
+          .addTo(mapState.pickerMap);
+        mapState.pickerMarker.on('dragend', () => {
+          const pos = mapState.pickerMarker.getLngLat();
+          setReporterPinCoordinates(pos.lat, pos.lng, { lookupAddress: true });
+        });
+      } else {
+        mapState.pickerMarker.setLngLat([lng, lat]);
+      }
+      mapState.pickerMap.easeTo({ center: [lng, lat] });
+    } else {
+      updateFallbackPickerPin();
+    }
+
+    if (lookupAddress) {
+      reverseGeocodeCoords(lat, lng);
+    }
+  }
+
+  function initReporterLocationPicker() {
+    const container = $('#reporter-picker-map');
+    if (!container) return;
+
+    const useMapbox = Boolean(state.mapboxConfigured && state.mapboxPublicToken && window.mapboxgl);
+    if (!useMapbox) {
+      renderReporterLocationPickerFallback();
+      return;
+    }
+
+    const deskPanel = $('#desk-Reporter');
+    if (deskPanel && !deskPanel.classList.contains('active')) {
+      return;
+    }
+
+    try {
+      window.mapboxgl.accessToken = state.mapboxPublicToken;
+      if (!mapState.pickerMap) {
+        container.innerHTML = '';
+        mapState.pickerMap = new window.mapboxgl.Map({
+          container,
+          style: 'mapbox://styles/mapbox/dark-v11',
+          center: NYC_CENTER,
+          zoom: 11,
+        });
+        mapState.pickerMap.addControl(new window.mapboxgl.NavigationControl(), 'top-right');
+        mapState.pickerMap.on('click', (e) => {
+          if (state.currentUser?.role !== 'Reporter') return;
+          setReporterPinCoordinates(e.lngLat.lat, e.lngLat.lng, { lookupAddress: true });
+        });
+        mapState.pickerMap.on('error', (evt) => {
+          const status = evt?.error?.status;
+          if (status === 401 || status === 403 || !mapState.pickerMap?.isStyleLoaded()) {
+            mapState.pickerMap?.remove();
+            mapState.pickerMap = null;
+            mapState.pickerMarker = null;
+            renderReporterLocationPickerFallback();
+          }
+        });
+      } else {
+        requestAnimationFrame(() => mapState.pickerMap?.resize());
+      }
+    } catch {
+      renderReporterLocationPickerFallback();
+    }
+  }
+
+  function renderNotifications() {
+    const badge = $('#notif-unread-badge');
+    const listEl = $('#notif-list');
+    if (!badge || !listEl) return;
+
+    if (!state.currentUser) {
+      badge.classList.add('hidden');
+      badge.textContent = '0';
+      listEl.innerHTML = `<div class="empty-state-box">Sign in to view notifications.</div>`;
+      return;
+    }
+
+    const unread = state.unreadNotificationCount || 0;
+    badge.textContent = unread > 99 ? '99+' : String(unread);
+    badge.classList.toggle('hidden', unread <= 0);
+
+    if (state.notifications.length === 0) {
+      listEl.innerHTML = `<div class="empty-state-box">No notifications yet.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = state.notifications
+      .map((n) => {
+        const incId = n.incident?._id || n.incident || '';
+        return `
+          <button
+            type="button"
+            class="notif-item ${n.isRead ? '' : 'unread'}"
+            data-notif-id="${escapeHtml(n._id)}"
+            data-notif-incident="${escapeHtml(incId)}"
+          >
+            <div class="notif-item-top">
+              <span>${escapeHtml(n.title)}</span>
+              <span class="notif-item-meta">${escapeHtml(formatTimeAgo(n.createdAt))}</span>
+            </div>
+            <div class="notif-item-msg">${escapeHtml(n.message)}</div>
+          </button>
+        `;
+      })
+      .join('');
+
+    renderNotificationsDesk();
+  }
+
+  function renderNotificationsDesk() {
+    const listEl = $('#notif-desk-list');
+    if (!listEl) return;
+
+    $$('[data-notif-filter]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.notifFilter === state.notifFilter);
+    });
+
+    if (!state.currentUser) {
+      listEl.innerHTML = `<div class="empty-state-box">Sign in to view notifications.</div>`;
+      return;
+    }
+
+    const items =
+      state.notifFilter === 'unread'
+        ? state.notifications.filter((n) => !n.isRead)
+        : state.notifications;
+
+    if (items.length === 0) {
+      listEl.innerHTML = `<div class="empty-state-box">${
+        state.notifFilter === 'unread' ? 'No unread notifications.' : 'No notifications yet.'
+      }</div>`;
+      return;
+    }
+
+    listEl.innerHTML = items
+      .map((n) => {
+        const incId = n.incident?._id || n.incident || '';
+        return `
+          <div class="notif-desk-card ${n.isRead ? '' : 'unread'}">
+            <div class="notif-desk-body">
+              <div class="notif-desk-title">${escapeHtml(n.title)}</div>
+              <div class="notif-desk-msg">${escapeHtml(n.message)}</div>
+              <div class="notif-desk-meta">${escapeHtml(formatDateTime(n.createdAt))} &bull; ${
+          n.isRead ? 'Read' : 'Unread'
+        }</div>
+            </div>
+            <div class="action-stack">
+              ${
+                incId
+                  ? `<button type="button" class="btn btn-ghost btn-xs" data-notif-id="${escapeHtml(
+                      n._id
+                    )}" data-notif-incident="${escapeHtml(incId)}">Inspect</button>`
+                  : ''
+              }
+              ${
+                !n.isRead
+                  ? `<button type="button" class="btn btn-primary btn-xs" data-notif-id="${escapeHtml(
+                      n._id
+                    )}">Mark Read</button>`
+                  : ''
+              }
+              <button type="button" class="btn btn-danger-outline btn-xs" data-delete-notif="${escapeHtml(
+                n._id
+              )}">Delete</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function renderSelectedPhotoPreviews() {
+    const grid = $('#inc-image-previews');
+    if (!grid) return;
+
+    if (state.selectedFiles.length === 0) {
+      grid.classList.add('hidden');
+      grid.innerHTML = '';
+      return;
+    }
+
+    grid.classList.remove('hidden');
+    grid.innerHTML = state.selectedFiles
+      .map((entry, idx) => {
+        const kb = Math.max(1, Math.round(entry.file.size / 1024));
+        return `
+          <div class="upload-preview-card">
+            <img src="${escapeHtml(entry.previewUrl)}" alt="${escapeHtml(entry.file.name)}" />
+            <button type="button" class="upload-preview-remove" data-remove-photo="${idx}" aria-label="Remove photograph">&times;</button>
+            <div class="upload-preview-caption" title="${escapeHtml(entry.file.name)}">${escapeHtml(
+          entry.file.name
+        )} (${kb} KB)</div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function clearSelectedPhotos() {
+    state.selectedFiles.forEach((entry) => {
+      try {
+        URL.revokeObjectURL(entry.previewUrl);
+      } catch {
+        // Ignore URL cleanup error
+      }
+    });
+    state.selectedFiles = [];
+    const input = $('#inc-images');
+    if (input) input.value = '';
+    renderSelectedPhotoPreviews();
   }
 
   function renderTeamsPanel() {
@@ -990,6 +1845,7 @@
     const form = $('#report-incident-form');
     const submitBtn = $('#submit-incident-btn');
     const ownList = $('#reporter-own-actions');
+    const uploadNote = $('#inc-upload-note');
 
     const isReporter = state.currentUser?.role === 'Reporter';
     Array.from(form.elements).forEach((el) => {
@@ -998,6 +1854,14 @@
     submitBtn.textContent = isReporter
       ? 'Submit Emergency Incident'
       : 'Sign In as Reporter to Submit';
+
+    if (uploadNote) {
+      uploadNote.textContent = state.cloudinaryConfigured
+        ? 'Cloudinary image hosting is connected.'
+        : 'Configure Cloudinary credentials in server/.env to upload photographs.';
+    }
+
+    initReporterLocationPicker();
 
     if (!isReporter) {
       ownList.innerHTML = '';
@@ -1069,7 +1933,11 @@
             btns.push(`<button type="button" class="btn btn-primary btn-xs" data-dispatch-inc="${escapeHtml(inc._id)}">Dispatch</button>`);
           }
 
+          if (['Prioritised', 'Dispatched', 'In Progress'].includes(inc.status)) {
+            btns.push(`<button type="button" class="btn btn-ghost btn-xs" data-prioritise-inc="${escapeHtml(inc._id)}">Priority</button>`);
+          }
           if (inc.status !== 'Resolved') {
+            btns.push(`<button type="button" class="btn btn-ghost btn-xs" data-progress-inc="${escapeHtml(inc._id)}">Note</button>`);
             btns.push(`<button type="button" class="btn btn-ghost btn-xs" data-edit-inc="${escapeHtml(inc._id)}">Edit</button>`);
           }
           if (inc.status === 'Reported' || inc.status === 'Reviewed') {
@@ -1329,7 +2197,9 @@
       panel.classList.toggle('active', panel.id === `resp-panel-${state.respSubTab}`);
     });
 
-    // 1. Assigned Incidents
+    // 1. Assigned Incidents & Responder Navigation Map
+    renderResponderMapbox();
+
     const grid = $('#responder-cards-grid');
     if (state.overviewIncidents.length === 0) {
       grid.innerHTML = `<div class="empty-state-box">No incidents are currently assigned to your team.</div>`;
@@ -1366,7 +2236,17 @@
                       )}" data-target-status="Resolved">Mark Resolved</button>`
                     : ''
                 }
-                <button type="button" class="btn btn-ghost btn-xs" data-select-incident="${escapeHtml(inc._id)}">Inspect Tracker</button>
+                ${
+                  inc.status !== 'Resolved'
+                    ? `<button type="button" class="btn btn-ghost btn-xs" data-progress-inc="${escapeHtml(
+                        inc._id
+                      )}">Progress Note</button>
+                       <button type="button" class="btn btn-ghost btn-xs" data-navigate-inc="${escapeHtml(
+                         inc._id
+                       )}">Navigate</button>`
+                    : ''
+                }
+                <button type="button" class="btn btn-ghost btn-xs" data-view-inc-detail="${escapeHtml(inc._id)}">Details</button>
               </div>
             </div>
           `;
@@ -1485,21 +2365,19 @@
 
   function renderWorkspaceTabs() {
     const currentRole = state.currentUser?.role || null;
-    if (
-      currentRole &&
-      state.workspaceRole !== 'Profile' &&
-      state.workspaceRole !== currentRole
-    ) {
+    const utilityTab = state.workspaceRole === 'Profile' || state.workspaceRole === 'Notifications';
+    if (currentRole && !utilityTab && state.workspaceRole !== currentRole) {
       state.workspaceRole = currentRole;
     }
 
     $$('.role-tab').forEach((btn) => {
       const tabRole = btn.dataset.workspaceRole;
+      const isUtility = tabRole === 'Profile' || tabRole === 'Notifications';
       if (currentRole) {
-        const visible = tabRole === currentRole || tabRole === 'Profile';
+        const visible = tabRole === currentRole || isUtility;
         btn.classList.toggle('hidden', !visible);
       } else {
-        btn.classList.toggle('hidden', tabRole === 'Profile');
+        btn.classList.toggle('hidden', isUtility);
       }
       btn.classList.toggle('active', tabRole === state.workspaceRole);
     });
@@ -1512,8 +2390,7 @@
 
     if (state.currentUser) {
       const role = state.currentUser.role;
-      const isAuthorizedDesk =
-        state.workspaceRole === 'Profile' || state.workspaceRole === role;
+      const isAuthorizedDesk = utilityTab || state.workspaceRole === role;
 
       if (isAuthorizedDesk) {
         noticeText.innerHTML = `Signed in as <strong>${escapeHtml(
@@ -1660,16 +2537,17 @@
   function renderAll() {
     renderApiStatus();
     renderAuthHeader();
+    renderNotifications();
     renderKPIs();
     renderIncidentList();
     renderDeliveryTracker();
     renderNYCMap();
     renderTeamsPanel();
+    renderWorkspaceTabs();
     renderReporterDesk();
     renderCoordinatorDesk();
     renderResponderDesk();
     renderProfileDesk();
-    renderWorkspaceTabs();
     renderAnalytics();
   }
 
@@ -1697,13 +2575,304 @@
         ? 'Create Citizen Reporter Account'
         : 'Sign In to Operation: Save New York';
 
-      const googleWrap = $('#google-oauth-wrap');
-      if (googleWrap) {
-        googleWrap.classList.toggle('hidden', !state.googleOAuthConfigured);
+      const googleNote = $('#google-oauth-note');
+      if (googleNote) {
+        if (!state.googleOAuthConfigured) {
+          googleNote.textContent =
+            'Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in server/.env to enable Google Sign-In.';
+          googleNote.classList.remove('hidden');
+        } else {
+          googleNote.classList.add('hidden');
+        }
       }
     } else {
       $('#auth-modal-title').textContent = `${state.modalRole} Sign In`;
       $('#local-submit-btn').textContent = `Sign In as ${state.modalRole}`;
+    }
+  }
+
+  function renderResponderMapbox() {
+    if (state.currentUser?.role !== 'Responder') return;
+
+    const notice = $('#resp-mapbox-notice');
+    const wrap = $('#resp-mapbox-wrap');
+    const dirSummary = $('#resp-directions-summary');
+    const clearBtn = $('#resp-clear-route-btn');
+    const useMapbox = Boolean(state.mapboxConfigured && state.mapboxPublicToken && window.mapboxgl);
+
+    if (!useMapbox) {
+      if (wrap) wrap.classList.add('hidden');
+      if (notice) {
+        notice.textContent =
+          'Add MAPBOX_PUBLIC_TOKEN in server/.env to enable the Responder Mapbox navigation map and turn-by-turn driving directions.';
+        notice.classList.remove('hidden');
+      }
+      if (dirSummary) dirSummary.classList.add('hidden');
+      if (clearBtn) clearBtn.classList.add('hidden');
+      return;
+    }
+
+    if (notice) notice.classList.add('hidden');
+    if (wrap) wrap.classList.remove('hidden');
+
+    const container = $('#resp-mapbox');
+    if (!container) return;
+
+    const deskVisible = $('#desk-Responder')?.classList.contains('active');
+    const subPanelVisible = $('#resp-panel-incidents')?.classList.contains('active');
+    if (!deskVisible || !subPanelVisible) return;
+
+    try {
+      window.mapboxgl.accessToken = state.mapboxPublicToken;
+      if (!mapState.respMap) {
+        mapState.respMap = new window.mapboxgl.Map({
+          container,
+          style: 'mapbox://styles/mapbox/dark-v11',
+          center: NYC_CENTER,
+          zoom: 11,
+        });
+        mapState.respMap.addControl(new window.mapboxgl.NavigationControl(), 'top-right');
+        mapState.respMap.on('error', (evt) => {
+          const status = evt?.error?.status;
+          if (status === 401 || status === 403 || !mapState.respMap?.isStyleLoaded()) {
+            if (notice) {
+              notice.textContent = `Mapbox navigation encountered a map loading error${status ? ` (HTTP ${status})` : ''}.`;
+              notice.classList.remove('hidden');
+            }
+            if (wrap) wrap.classList.add('hidden');
+          }
+        });
+      } else {
+        requestAnimationFrame(() => mapState.respMap?.resize());
+      }
+    } catch (err) {
+      if (notice) {
+        notice.textContent = `Mapbox navigation unavailable (${err.message}).`;
+        notice.classList.remove('hidden');
+      }
+      if (wrap) wrap.classList.add('hidden');
+      return;
+    }
+
+    let openRespPopupId = null;
+    mapState.respMarkers.forEach((m) => {
+      if (m.getPopup?.()?.isOpen?.()) {
+        openRespPopupId = m._osnyIncidentId || null;
+      }
+      m.remove();
+    });
+    mapState.respMarkers = [];
+
+    state.overviewIncidents.forEach((inc) => {
+      const lngLat = getIncidentLngLat(inc);
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = `mbx-marker${inc._id === state.selectedIncidentId ? ' selected' : ''}`;
+      el.style.backgroundColor = getIncidentMarkerColor(inc);
+      el.textContent = CATEGORY_ICONS[inc.category] || '📍';
+      el.addEventListener('click', async () => {
+        state.selectedIncidentId = inc._id;
+        mapState.respMarkers.forEach((m) => {
+          m.getElement()?.classList.toggle('selected', m._osnyIncidentId === inc._id);
+        });
+        await loadIncidentDetail(inc._id);
+        renderDeliveryTracker();
+      });
+
+      const popup = new window.mapboxgl.Popup({ offset: 18, maxWidth: '300px' }).setHTML(
+        buildMapPopupHtml(inc, 'Responder')
+      );
+
+      const marker = new window.mapboxgl.Marker({ element: el })
+        .setLngLat(lngLat)
+        .setPopup(popup)
+        .addTo(mapState.respMap);
+      marker._osnyIncidentId = inc._id;
+      if (openRespPopupId && inc._id === openRespPopupId) {
+        marker.togglePopup();
+      }
+      mapState.respMarkers.push(marker);
+    });
+
+    if (clearBtn) {
+      clearBtn.classList.toggle('hidden', !state.activeRoute);
+    }
+
+    if (state.activeRoute && dirSummary) {
+      const { distanceKm, distanceMi, durationMin, incidentTitle, usedFallbackOrigin, steps } =
+        state.activeRoute;
+      const stepsHtml = steps.length
+        ? `<ol class="directions-steps">${steps
+            .slice(0, 6)
+            .map((s) => `<li>${escapeHtml(s)}</li>`)
+            .join('')}</ol>`
+        : '';
+      dirSummary.innerHTML = `
+        <div><strong>Route to ${escapeHtml(incidentTitle)}:</strong> ${distanceKm} km (${distanceMi} mi) &bull; Est. <strong>${durationMin} min</strong> driving</div>
+        ${
+          usedFallbackOrigin
+            ? `<div class="muted-text">Origin: Midtown NYC command base (GPS permission unavailable).</div>`
+            : `<div class="muted-text">Origin: Your current GPS location.</div>`
+        }
+        ${stepsHtml}
+      `;
+      dirSummary.classList.remove('hidden');
+      drawRouteOnResponderMap(state.activeRoute.geometry, state.activeRoute.origin, state.activeRoute.destination);
+    } else if (dirSummary) {
+      dirSummary.classList.add('hidden');
+      removeRouteFromResponderMap();
+    }
+  }
+
+  function drawRouteOnResponderMap(geometry, origin, destination) {
+    const map = mapState.respMap;
+    if (!map || !geometry) return;
+
+    const applyLayer = () => {
+      const geojson = {
+        type: 'Feature',
+        properties: {},
+        geometry,
+      };
+      if (map.getSource('osny-route')) {
+        map.getSource('osny-route').setData(geojson);
+      } else {
+        map.addSource('osny-route', { type: 'geojson', data: geojson });
+        map.addLayer({
+          id: 'osny-route-line',
+          type: 'line',
+          source: 'osny-route',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: { 'line-color': '#06b6d4', 'line-width': 5, 'line-opacity': 0.9 },
+        });
+      }
+
+      if (origin && destination) {
+        const bounds = new window.mapboxgl.LngLatBounds(origin, origin);
+        bounds.extend(destination);
+        map.fitBounds(bounds, { padding: 52, maxZoom: 14 });
+      }
+    };
+
+    if (map.isStyleLoaded()) {
+      applyLayer();
+    } else {
+      map.once('load', applyLayer);
+    }
+  }
+
+  function removeRouteFromResponderMap() {
+    const map = mapState.respMap;
+    if (!map) return;
+    if (map.getLayer('osny-route-line')) map.removeLayer('osny-route-line');
+    if (map.getSource('osny-route')) map.removeSource('osny-route');
+  }
+
+  function clearResponderRoute() {
+    state.activeRoute = null;
+    removeRouteFromResponderMap();
+    const dirSummary = $('#resp-directions-summary');
+    if (dirSummary) dirSummary.classList.add('hidden');
+    const clearBtn = $('#resp-clear-route-btn');
+    if (clearBtn) clearBtn.classList.add('hidden');
+  }
+
+  async function calculateResponderRoute(incidentId, { allowBaseFallback = false } = {}) {
+    const targetInc =
+      state.overviewIncidents.find((i) => i._id === incidentId) ||
+      state.selectedIncidentDetail ||
+      state.overviewIncidents.find((i) => i.status !== 'Resolved');
+
+    if (!targetInc) {
+      pushToast({ title: 'No Assigned Incident', body: 'Select an active assigned incident to navigate.', variant: 'severe' });
+      return;
+    }
+
+    state.selectedIncidentId = targetInc._id;
+
+    if (!state.mapboxConfigured || !state.mapboxPublicToken) {
+      pushToast({
+        title: 'Mapbox Token Missing',
+        body: 'Configure MAPBOX_PUBLIC_TOKEN in server/.env to calculate live driving directions.',
+        variant: 'severe',
+      });
+      return;
+    }
+
+    const dest = getIncidentLngLat(targetInc);
+    let origin = null;
+    let usedFallbackOrigin = false;
+
+    if (!allowBaseFallback && navigator.geolocation) {
+      try {
+        const pos = await new Promise((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy: true,
+            timeout: 8000,
+            maximumAge: 30000,
+          });
+        });
+        origin = [pos.coords.longitude, pos.coords.latitude];
+      } catch (geoErr) {
+        const reason =
+          geoErr?.code === 1
+            ? 'Location permission was denied.'
+            : 'Current GPS location is unavailable.';
+        const dirSummary = $('#resp-directions-summary');
+        if (dirSummary) {
+          dirSummary.innerHTML = `
+            <div><strong>GPS Unavailable:</strong> ${escapeHtml(reason)}</div>
+            <div style="margin-top:0.45rem">
+              <button type="button" class="btn btn-primary btn-xs" id="resp-fallback-route-btn" data-fallback-inc="${escapeHtml(
+                targetInc._id
+              )}">Route from Midtown NYC Base Instead</button>
+            </div>
+          `;
+          dirSummary.classList.remove('hidden');
+        }
+        pushToast({ title: 'Location Access Needed', body: reason, variant: 'severe' });
+        return;
+      }
+    } else {
+      origin = NYC_CENTER;
+      usedFallbackOrigin = true;
+    }
+
+    try {
+      const url = `https://api.mapbox.com/directions/v5/mapbox/driving/${origin[0]},${origin[1]};${dest[0]},${dest[1]}?geometries=geojson&overview=full&steps=true&access_token=${encodeURIComponent(
+        state.mapboxPublicToken
+      )}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!res.ok || !data?.routes?.length) {
+        throw new Error(data?.message || 'Unable to compute driving route for these coordinates.');
+      }
+
+      const route = data.routes[0];
+      const steps = (route.legs?.[0]?.steps || [])
+        .map((st) => st.maneuver?.instruction)
+        .filter(Boolean);
+
+      state.activeRoute = {
+        incidentId: targetInc._id,
+        incidentTitle: targetInc.title,
+        origin,
+        destination: dest,
+        usedFallbackOrigin,
+        geometry: route.geometry,
+        distanceKm: (route.distance / 1000).toFixed(2),
+        distanceMi: (route.distance / 1609.34).toFixed(2),
+        durationMin: Math.max(1, Math.round(route.duration / 60)),
+        steps,
+      };
+      renderResponderMapbox();
+      pushToast({
+        title: 'Route Calculated',
+        body: `${state.activeRoute.distanceKm} km • Est. ${state.activeRoute.durationMin} min`,
+        variant: 'success',
+      });
+    } catch (err) {
+      pushToast({ title: 'Directions Error', body: err.message, variant: 'severe' });
     }
   }
 
@@ -1882,10 +3051,13 @@
         const rawLat = $('#edit-inc-lat').value.trim();
         const rawLng = $('#edit-inc-lng').value.trim();
         if (rawLat !== '' || rawLng !== '') {
-          const coords = {};
-          if (rawLat !== '') coords.lat = Number(rawLat);
-          if (rawLng !== '') coords.lng = Number(rawLng);
-          location.coordinates = coords;
+          if (rawLat === '' || rawLng === '') {
+            throw new Error('Provide both latitude and longitude, or clear both.');
+          }
+          location.coordinates = {
+            lat: Number(rawLat),
+            lng: Number(rawLng),
+          };
         } else if (
           inc.location?.coordinates?.lat !== undefined ||
           inc.location?.coordinates?.lng !== undefined
@@ -2082,6 +3254,171 @@
         });
         closeOpsModal();
         pushToast({ title: 'Status Updated', body: `${shortId(incidentId)} marked ${targetStatus}.`, variant: 'success' });
+        await syncAllData();
+      } catch (err) {
+        showFormError('#ops-modal-error', err);
+        btn.disabled = false;
+      }
+    });
+  }
+
+  async function openIncidentDetailModal(incidentId) {
+    try {
+      const res = await apiRequest(`/api/incidents/${incidentId}`);
+      const inc = res.data.incident;
+      const imgs = Array.isArray(inc.images) ? inc.images : [];
+      const photosHtml = imgs.length
+        ? `<div style="margin-top:0.9rem">
+            <h4 style="margin-bottom:0.45rem">Uploaded Photographs (${imgs.length})</h4>
+            <div class="incident-photo-grid">
+              ${imgs
+                .map((img, idx) => {
+                  const safeUrl = safeHttpUrl(img.url);
+                  if (!safeUrl) return '';
+                  return `
+                  <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="incident-photo-thumb">
+                    <img src="${escapeHtml(safeUrl)}" alt="Incident photograph ${idx + 1}" />
+                  </a>
+                `;
+                })
+                .join('')}
+            </div>
+          </div>`
+        : '';
+
+      const updates = Array.isArray(inc.progressUpdates) ? [...inc.progressUpdates].reverse() : [];
+      const timelineHtml = updates.length
+        ? `<ul class="timeline-list" style="margin-top:0.5rem">${updates
+            .map(
+              (ev) => `
+              <li class="timeline-item">
+                <span><strong>${escapeHtml(ev.status)}</strong>${
+                ev.updatedBy?.name ? ` (${escapeHtml(ev.updatedBy.name)})` : ''
+              } — ${escapeHtml(ev.note || 'Status updated')}</span>
+                <span class="timeline-time">${escapeHtml(formatDateTime(ev.updatedAt))}</span>
+              </li>
+            `
+            )
+            .join('')}</ul>`
+        : '<p class="muted-text">No timeline updates yet.</p>';
+
+      const coords =
+        inc.location?.coordinates?.lat !== undefined && inc.location?.coordinates?.lng !== undefined
+          ? `${inc.location.coordinates.lat}, ${inc.location.coordinates.lng}`
+          : 'Not pinned';
+
+      const role = state.currentUser?.role;
+      const actionButtons = [];
+      if (role === 'Coordinator' && inc.status === 'Prioritised') {
+        actionButtons.push(
+          `<button type="button" class="btn btn-primary btn-xs" id="detail-dispatch-btn">Assign Response Team</button>`
+        );
+      }
+      if (role === 'Responder' && inc.status !== 'Resolved') {
+        actionButtons.push(
+          `<button type="button" class="btn btn-primary btn-xs" id="detail-navigate-btn">Get Directions</button>`
+        );
+      }
+
+      openOpsModal({
+        tag: `INCIDENT ${shortId(inc._id)}`,
+        title: inc.title,
+        bodyHtml: `
+          <div class="detail-grid">
+            <div class="detail-item"><span class="detail-label">Category</span><span class="detail-val">${escapeHtml(inc.category)}</span></div>
+            <div class="detail-item"><span class="detail-label">Status</span><span class="detail-val">${escapeHtml(inc.status)}</span></div>
+            <div class="detail-item"><span class="detail-label">Priority / Severity</span><span class="detail-val">${escapeHtml(
+              inc.priority || 'Unassigned'
+            )} / ${escapeHtml(inc.severity)}</span></div>
+            <div class="detail-item"><span class="detail-label">Assigned Team</span><span class="detail-val">${escapeHtml(
+              inc.assignedTeam?.name || 'Unassigned'
+            )}</span></div>
+            <div class="detail-item"><span class="detail-label">Location</span><span class="detail-val">${escapeHtml(
+              inc.location?.address || '--'
+            )}, ${escapeHtml(inc.location?.borough || 'NYC')}${
+          inc.location?.landmark ? ` (${escapeHtml(inc.location.landmark)})` : ''
+        }</span></div>
+            <div class="detail-item"><span class="detail-label">GPS Coordinates</span><span class="detail-val">${escapeHtml(
+              coords
+            )}</span></div>
+            <div class="detail-item"><span class="detail-label">Reporter</span><span class="detail-val">${escapeHtml(
+              inc.reporter?.name || 'Citizen'
+            )}${inc.reporter?.email ? ` (${escapeHtml(inc.reporter.email)})` : ''}${
+          inc.reporter?.profile?.phone ? ` • ${escapeHtml(inc.reporter.profile.phone)}` : ''
+        }</span></div>
+            <div class="detail-item"><span class="detail-label">Reported At</span><span class="detail-val">${escapeHtml(
+              formatDateTime(inc.createdAt)
+            )}</span></div>
+          </div>
+          <div class="detail-item" style="margin-bottom:0.85rem">
+            <span class="detail-label">Description</span>
+            <span class="detail-val">${escapeHtml(inc.description)}</span>
+          </div>
+          ${photosHtml}
+          <h4 style="margin-top:0.9rem">Progress Timeline</h4>
+          ${timelineHtml}
+          ${
+            actionButtons.length
+              ? `<div class="action-stack" style="margin-top:1rem">${actionButtons.join('')}</div>`
+              : ''
+          }
+        `,
+      });
+
+      const dispBtn = $('#detail-dispatch-btn');
+      if (dispBtn) {
+        dispBtn.addEventListener('click', () => {
+          closeOpsModal();
+          openDispatchModal(inc._id);
+        });
+      }
+      const navBtn = $('#detail-navigate-btn');
+      if (navBtn) {
+        navBtn.addEventListener('click', async () => {
+          closeOpsModal();
+          navigateTo('/responder/dashboard', { scroll: true });
+          await calculateResponderRoute(inc._id);
+        });
+      }
+    } catch (err) {
+      pushToast({ title: 'Incident Lookup Failed', body: err.message, variant: 'severe' });
+    }
+  }
+
+  function openProgressNoteModal(incidentId) {
+    const isCoord = state.currentUser?.role === 'Coordinator';
+    openOpsModal({
+      tag: isCoord ? 'COORDINATOR UPDATE' : 'FIELD PROGRESS UPDATE',
+      title: `Post Update for ${shortId(incidentId)}`,
+      bodyHtml: `
+        <form id="modal-progress-note-form" class="auth-form">
+          <div class="form-group">
+            <label for="progress-note-input">${
+              isCoord ? 'Instructions / Update Message' : 'Field Progress Note'
+            } (2–1000 chars)</label>
+            <textarea id="progress-note-input" rows="3" required minlength="2" maxlength="1000" placeholder="${
+              isCoord
+                ? 'Enter dispatch instructions or status update...'
+                : 'Enter field observations or responder progress...'
+            }"></textarea>
+          </div>
+          <button type="submit" class="btn btn-primary btn-full">Post Update &amp; Notify</button>
+        </form>
+      `,
+    });
+
+    $('#modal-progress-note-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      showFormError('#ops-modal-error', null);
+      try {
+        await apiRequest(`/api/incidents/${incidentId}/progress`, {
+          method: 'POST',
+          body: { note: $('#progress-note-input').value.trim() },
+        });
+        closeOpsModal();
+        pushToast({ title: 'Update Posted', body: 'Progress update saved and notifications sent.', variant: 'success' });
         await syncAllData();
       } catch (err) {
         showFormError('#ops-modal-error', err);
@@ -2448,10 +3785,356 @@
   }
 
   // =========================================================
+  // HTML5 History API SPA Router & Role Route Protection
+  // =========================================================
+
+  const ROUTE_DEFAULT_DASHBOARD = {
+    Reporter: '/reporter/dashboard',
+    Coordinator: '/coordinator/dashboard',
+    Responder: '/responder/dashboard',
+  };
+
+  const ROLE_ALLOWED_PATHS = {
+    Reporter: ['/reporter/dashboard', '/reporter/track', '/reporter/profile', '/reporter/notifications'],
+    Coordinator: [
+      '/coordinator/dashboard',
+      '/coordinator/incidents',
+      '/coordinator/teams',
+      '/coordinator/assignments',
+      '/coordinator/users',
+      '/coordinator/profile',
+      '/coordinator/notifications',
+    ],
+    Responder: [
+      '/responder/dashboard',
+      '/responder/assignments',
+      '/responder/team',
+      '/responder/profile',
+      '/responder/notifications',
+    ],
+  };
+
+  const KNOWN_SPA_PATHS = new Set([
+    '/',
+    '/login',
+    '/register',
+    ...ROLE_ALLOWED_PATHS.Reporter,
+    ...ROLE_ALLOWED_PATHS.Coordinator,
+    ...ROLE_ALLOWED_PATHS.Responder,
+  ]);
+
+  function normalizeRoutePath(rawPath) {
+    if (typeof rawPath !== 'string' || !rawPath) return '/';
+    const pathOnly = rawPath.split('#')[0].split('?')[0] || '/';
+    return pathOnly.length > 1 && pathOnly.endsWith('/') ? pathOnly.slice(0, -1) : pathOnly;
+  }
+
+  function getDefaultDashboardPath(role) {
+    return ROUTE_DEFAULT_DASHBOARD[role] || '/';
+  }
+
+  function getRequiredRoleForPath(pathname) {
+    if (pathname.startsWith('/reporter/') || pathname === '/reporter') return 'Reporter';
+    if (pathname.startsWith('/coordinator/') || pathname === '/coordinator') return 'Coordinator';
+    if (pathname.startsWith('/responder/') || pathname === '/responder') return 'Responder';
+    return null;
+  }
+
+  function getRoleSubRoutePath(role, section, subTab) {
+    if (!role) return '/';
+    const base = role.toLowerCase();
+    if (section === 'Profile') return `/${base}/profile`;
+    if (section === 'Notifications') return `/${base}/notifications`;
+    if (role === 'Coordinator') {
+      if (subTab === 'teams') return '/coordinator/teams';
+      if (subTab === 'assignments') return '/coordinator/assignments';
+      if (subTab === 'users') return '/coordinator/users';
+      if (subTab === 'incidents') return '/coordinator/incidents';
+      return '/coordinator/dashboard';
+    }
+    if (role === 'Responder') {
+      if (subTab === 'assignments') return '/responder/assignments';
+      if (subTab === 'team') return '/responder/team';
+      return '/responder/dashboard';
+    }
+    return '/reporter/dashboard';
+  }
+
+  function isSafeLocalRoutePath(rawTarget) {
+    if (typeof rawTarget !== 'string') return false;
+    const trimmed = rawTarget.trim();
+    if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) return false;
+    if (/[\x00-\x1f\\]/.test(trimmed)) return false;
+    try {
+      const parsed = new URL(trimmed, window.location.origin);
+      if (parsed.origin !== window.location.origin) return false;
+      return KNOWN_SPA_PATHS.has(normalizeRoutePath(parsed.pathname));
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveAuthorizedRedirect(rawTarget, role) {
+    const fallback = getDefaultDashboardPath(role);
+    if (!isSafeLocalRoutePath(rawTarget)) return fallback;
+    const parsed = new URL(rawTarget.trim(), window.location.origin);
+    const pathname = normalizeRoutePath(parsed.pathname);
+    const allowed = ROLE_ALLOWED_PATHS[role] || [];
+    return allowed.includes(pathname) ? `${pathname}${parsed.search}` : fallback;
+  }
+
+  function showAccessDeniedBanner(message) {
+    const banner = $('#access-denied-banner');
+    const textEl = $('#access-denied-text');
+    if (!banner || !textEl) return;
+    textEl.textContent = message;
+    banner.classList.remove('hidden');
+  }
+
+  function clearAccessDeniedBanner() {
+    $('#access-denied-banner')?.classList.add('hidden');
+  }
+
+  function updateNavbarCurrentState(pathname, hash = '') {
+    $$('#main-nav .nav-link').forEach((link) => {
+      const linkType = link.dataset.routeLink;
+      let isCurrent = false;
+      if (linkType === 'analytics') {
+        isCurrent = hash === '#analytics-section';
+      } else if (linkType === 'overview') {
+        isCurrent = pathname === '/' && !hash;
+      } else if (linkType === 'tracker') {
+        isCurrent = pathname === '/reporter/track' || hash === '#tracker-section';
+      } else if (linkType === 'teams') {
+        isCurrent = pathname === '/coordinator/teams' || pathname === '/responder/team';
+      } else if (linkType === 'workspace') {
+        isCurrent =
+          pathname !== '/' &&
+          pathname !== '/reporter/track' &&
+          pathname !== '/coordinator/teams' &&
+          pathname !== '/responder/team' &&
+          !hash &&
+          KNOWN_SPA_PATHS.has(pathname);
+      }
+      link.classList.toggle('active', isCurrent);
+      if (isCurrent) {
+        link.setAttribute('aria-current', 'page');
+      } else {
+        link.removeAttribute('aria-current');
+      }
+    });
+  }
+
+  function render404State(isNotFound, badPath = '') {
+    state.isNotFoundRoute = isNotFound;
+    $('#page-404-view')?.classList.toggle('hidden', !isNotFound);
+    ['#home', '#tracker-section', '#role-workspace', '#analytics-section'].forEach((sel) => {
+      $(sel)?.classList.toggle('hidden', isNotFound);
+    });
+    if (isNotFound) {
+      const msgEl = $('#page-404-message');
+      if (msgEl) {
+        msgEl.textContent = badPath
+          ? `The route "${badPath}" does not exist or is not a valid application page.`
+          : 'The requested URL does not match any active Operation: Save New York page.';
+      }
+      const homeBtn = $('#page-404-home-btn');
+      if (homeBtn) {
+        homeBtn.textContent = state.currentUser
+          ? `Return to ${state.currentUser.role} Dashboard`
+          : 'Return to Overview';
+      }
+    }
+  }
+
+  function applyRouteFromLocation({ scroll = true } = {}) {
+    const pathname = normalizeRoutePath(window.location.pathname);
+    const hash = window.location.hash || '';
+    const params = new URLSearchParams(window.location.search);
+    state.currentRoute = pathname;
+
+    if (!KNOWN_SPA_PATHS.has(pathname)) {
+      closeAuthModal();
+      render404State(true, pathname);
+      updateNavbarCurrentState(pathname, hash);
+      return;
+    }
+
+    render404State(false);
+
+    const requiredRole = getRequiredRoleForPath(pathname);
+    const user = state.currentUser;
+
+    if (!user) {
+      if (requiredRole) {
+        state.pendingRedirect = `${pathname}${window.location.search}`;
+        showAccessDeniedBanner(
+          `Authentication required: sign in with a ${requiredRole} account to access ${pathname}.`
+        );
+        window.history.replaceState({}, '', `/login?redirect=${encodeURIComponent(pathname)}`);
+        state.currentRoute = '/login';
+        openAuthModal(requiredRole, 'login');
+        updateNavbarCurrentState('/login', '');
+        return;
+      }
+
+      if (pathname === '/login') {
+        const redir = params.get('redirect');
+        if (isSafeLocalRoutePath(redir)) {
+          state.pendingRedirect = redir;
+        }
+        const targetRole = getRequiredRoleForPath(normalizeRoutePath(redir || '')) || 'Reporter';
+        openAuthModal(targetRole, 'login');
+      } else if (pathname === '/register') {
+        openAuthModal('Reporter', 'register');
+      } else {
+        closeAuthModal();
+      }
+
+      renderWorkspaceTabs();
+      updateNavbarCurrentState(pathname, hash);
+      if (scroll && hash && $(hash)) {
+        $(hash).scrollIntoView({ behavior: 'smooth' });
+      }
+      return;
+    }
+
+    // Authenticated user route enforcement (never permit cross-role URLs)
+    const userRole = user.role;
+    if (requiredRole && requiredRole !== userRole) {
+      const deniedMsg = `Access denied: ${userRole} accounts cannot access ${pathname}.`;
+      showAccessDeniedBanner(deniedMsg);
+      pushToast({ title: 'Access Denied', body: deniedMsg, variant: 'severe' });
+      const fallback = getDefaultDashboardPath(userRole);
+      window.history.replaceState({}, '', fallback);
+      state.currentRoute = fallback;
+      applyRouteFromLocation({ scroll });
+      return;
+    }
+
+    if (pathname === '/login' || pathname === '/register') {
+      const target = resolveAuthorizedRedirect(
+        state.pendingRedirect || params.get('redirect'),
+        userRole
+      );
+      state.pendingRedirect = null;
+      closeAuthModal();
+      window.history.replaceState({}, '', target);
+      state.currentRoute = normalizeRoutePath(target);
+      applyRouteFromLocation({ scroll });
+      return;
+    }
+
+    closeAuthModal();
+    let scrollTarget = null;
+
+    if (pathname === `/${userRole.toLowerCase()}/profile`) {
+      state.workspaceRole = 'Profile';
+      state.profileDirty = false;
+      refreshMyProfile();
+      scrollTarget = '#role-workspace';
+    } else if (pathname === `/${userRole.toLowerCase()}/notifications`) {
+      state.workspaceRole = 'Notifications';
+      scrollTarget = '#role-workspace';
+    } else if (pathname === '/reporter/track') {
+      state.workspaceRole = 'Reporter';
+      scrollTarget = '#tracker-section';
+    } else if (pathname === '/coordinator/teams') {
+      state.workspaceRole = 'Coordinator';
+      state.coordSubTab = 'teams';
+      scrollTarget = '#role-workspace';
+    } else if (pathname === '/coordinator/assignments') {
+      state.workspaceRole = 'Coordinator';
+      state.coordSubTab = 'assignments';
+      scrollTarget = '#role-workspace';
+    } else if (pathname === '/coordinator/users') {
+      state.workspaceRole = 'Coordinator';
+      state.coordSubTab = 'users';
+      scrollTarget = '#role-workspace';
+    } else if (pathname === '/coordinator/incidents') {
+      state.workspaceRole = 'Coordinator';
+      state.coordSubTab = 'incidents';
+      scrollTarget = '#role-workspace';
+    } else if (pathname === '/responder/assignments') {
+      state.workspaceRole = 'Responder';
+      state.respSubTab = 'assignments';
+      scrollTarget = '#role-workspace';
+    } else if (pathname === '/responder/team') {
+      state.workspaceRole = 'Responder';
+      state.respSubTab = 'team';
+      scrollTarget = '#role-workspace';
+    } else if (pathname === '/coordinator/dashboard') {
+      state.workspaceRole = 'Coordinator';
+      state.coordSubTab = 'incidents';
+      scrollTarget = '#role-workspace';
+    } else if (pathname === '/responder/dashboard') {
+      state.workspaceRole = 'Responder';
+      state.respSubTab = 'incidents';
+      scrollTarget = '#role-workspace';
+    } else if (pathname === '/reporter/dashboard') {
+      state.workspaceRole = 'Reporter';
+      scrollTarget = '#role-workspace';
+    } else if (pathname === '/') {
+      state.workspaceRole = userRole;
+      scrollTarget = hash && $(hash) ? hash : '#home';
+    }
+
+    renderWorkspaceTabs();
+    if (state.workspaceRole === 'Coordinator') renderCoordinatorDesk();
+    if (state.workspaceRole === 'Responder') {
+      renderResponderDesk();
+      if (state.respSubTab === 'incidents') {
+        requestAnimationFrame(() => mapState.respMap?.resize());
+      }
+    }
+    if (state.workspaceRole === 'Reporter') {
+      initReporterLocationPicker();
+      requestAnimationFrame(() => mapState.pickerMap?.resize());
+    }
+    if (state.workspaceRole === 'Notifications') {
+      renderNotificationsDesk();
+    }
+
+    updateNavbarCurrentState(pathname, hash);
+    if (scroll && hash && $(hash)) {
+      $(hash).scrollIntoView({ behavior: 'smooth' });
+    } else if (scroll && scrollTarget && $(scrollTarget)) {
+      $(scrollTarget).scrollIntoView({ behavior: 'smooth' });
+    }
+  }
+
+  function navigateTo(rawTarget, { replace = false, scroll = true } = {}) {
+    const cleanTarget =
+      typeof rawTarget === 'string' && rawTarget.startsWith('/') && !rawTarget.startsWith('//')
+        ? rawTarget
+        : '/';
+    const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (currentFull !== cleanTarget) {
+      if (replace) {
+        window.history.replaceState({}, '', cleanTarget);
+      } else {
+        window.history.pushState({}, '', cleanTarget);
+      }
+    }
+    applyRouteFromLocation({ scroll });
+  }
+
+  // =========================================================
   // Event Binding
   // =========================================================
 
   function bindEvents() {
+    window.addEventListener('popstate', () => {
+      applyRouteFromLocation({ scroll: true });
+    });
+
+    $('#access-denied-dismiss')?.addEventListener('click', clearAccessDeniedBanner);
+
+    $('#page-404-home-btn')?.addEventListener('click', () => {
+      const target = state.currentUser ? getDefaultDashboardPath(state.currentUser.role) : '/';
+      navigateTo(target, { scroll: true });
+    });
+
     $('#mobile-menu-btn').addEventListener('click', () => {
       const nav = $('#main-nav');
       const expanded = nav.classList.toggle('open');
@@ -2459,9 +4142,11 @@
     });
 
     $$('#main-nav .nav-link').forEach((link) => {
-      link.addEventListener('click', () => {
-        $$('#main-nav .nav-link').forEach((l) => l.classList.remove('active'));
-        link.classList.add('active');
+      link.addEventListener('click', (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault();
+        const href = link.getAttribute('href') || '/';
+        navigateTo(href, { scroll: true });
         const nav = $('#main-nav');
         if (nav.classList.contains('open')) {
           nav.classList.remove('open');
@@ -2475,10 +4160,19 @@
     });
 
     // Auth Modal & Native Dialog Support
-    $('#open-signin-btn').addEventListener('click', () => openAuthModal('Reporter', 'login'));
-    $('#open-register-btn').addEventListener('click', () => openAuthModal('Reporter', 'register'));
+    $('#open-signin-btn').addEventListener('click', () => navigateTo('/login', { scroll: false }));
+    $('#open-register-btn').addEventListener('click', () => navigateTo('/register', { scroll: false }));
     $('#close-auth-modal').addEventListener('click', closeAuthModal);
     $('#close-ops-modal').addEventListener('click', closeOpsModal);
+
+    $('#auth-modal')?.addEventListener('close', () => {
+      const curPath = normalizeRoutePath(window.location.pathname);
+      if (!state.currentUser && (curPath === '/login' || curPath === '/register')) {
+        window.history.replaceState({}, '', '/');
+        state.currentRoute = '/';
+        updateNavbarCurrentState('/', '');
+      }
+    });
 
     $('#ops-modal').addEventListener('close', () => {
       $('#ops-modal-body').innerHTML = '';
@@ -2531,19 +4225,92 @@
 
     // Google OAuth Sign-In (GET /api/auth/google)
     $('#google-oauth-btn').addEventListener('click', () => {
-      if (!state.googleOAuthConfigured) return;
-      window.location.href = '/api/auth/google';
+      if (!state.googleOAuthConfigured) {
+        showFormError('#auth-modal-error', {
+          message:
+            'Google Sign-In is not configured on this server yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in server/.env, or use Email & Password above.',
+        });
+        return;
+      }
+      const safeReturn =
+        state.pendingRedirect && isSafeLocalRoutePath(state.pendingRedirect)
+          ? `?returnTo=${encodeURIComponent(state.pendingRedirect)}`
+          : '';
+      window.location.href = `/api/auth/google${safeReturn}`;
+    });
+
+    // Notification Bell & Dropdown + Notification Center
+    $('#notif-bell-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const panel = $('#notif-panel');
+      if (!panel) return;
+      state.notifPanelOpen = !state.notifPanelOpen;
+      panel.classList.toggle('hidden', !state.notifPanelOpen);
+      $('#notif-bell-btn').setAttribute('aria-expanded', String(state.notifPanelOpen));
+    });
+
+    $('#notif-open-center-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.notifPanelOpen = false;
+      $('#notif-panel')?.classList.add('hidden');
+      $('#notif-bell-btn')?.setAttribute('aria-expanded', 'false');
+      if (state.currentUser) {
+        navigateTo(`/${state.currentUser.role.toLowerCase()}/notifications`, { scroll: true });
+      }
+    });
+
+    const handleMarkAllRead = async (e) => {
+      e.stopPropagation();
+      try {
+        await apiRequest('/api/notifications/read-all', { method: 'PATCH' });
+        state.notifications = state.notifications.map((n) => ({ ...n, isRead: true }));
+        state.unreadNotificationCount = 0;
+        renderNotifications();
+      } catch (err) {
+        pushToast({ title: 'Notification Error', body: err.message, variant: 'severe' });
+      }
+    };
+
+    $('#notif-mark-all-btn').addEventListener('click', handleMarkAllRead);
+    $('#notif-desk-mark-all')?.addEventListener('click', handleMarkAllRead);
+
+    $$('[data-notif-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.notifFilter = btn.dataset.notifFilter === 'unread' ? 'unread' : 'all';
+        renderNotificationsDesk();
+      });
+    });
+
+    document.addEventListener('click', (e) => {
+      if (state.notifPanelOpen && !e.target.closest('#notif-wrap')) {
+        state.notifPanelOpen = false;
+        $('#notif-panel')?.classList.add('hidden');
+        $('#notif-bell-btn')?.setAttribute('aria-expanded', 'false');
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.notifPanelOpen) {
+        state.notifPanelOpen = false;
+        $('#notif-panel')?.classList.add('hidden');
+        $('#notif-bell-btn')?.setAttribute('aria-expanded', 'false');
+      }
     });
 
     async function completeAuthSuccess(user, toastTitle, toastBody) {
       state.currentUser = user;
       state.profileDirty = false;
+      clearAccessDeniedBanner();
       resetAllFilters();
       state.workspaceRole = user.role;
+      const targetPath = resolveAuthorizedRedirect(state.pendingRedirect, user.role);
+      state.pendingRedirect = null;
       closeAuthModal();
+      connectSocketClient();
       startPolling();
       await syncAllData();
       renderProfileDesk(true);
+      navigateTo(targetPath, { replace: true, scroll: true });
       pushToast({ title: toastTitle, body: toastBody, variant: 'success' });
     }
 
@@ -2644,45 +4411,60 @@
       } catch {
         // Proceed with local clear if session already invalid
       }
+      disconnectSocketClient();
       state.currentUser = null;
+      state.pendingRedirect = null;
+      state.selectedIncidentId = null;
+      state.selectedIncidentDetail = null;
+      state.notifications = [];
+      state.unreadNotificationCount = 0;
+      state.knownNotificationIds.clear();
+      state.notifSeeded = false;
+      state.notifPanelOpen = false;
+      $('#notif-panel')?.classList.add('hidden');
+      $('#notif-bell-btn')?.setAttribute('aria-expanded', 'false');
+      mapState.lastFlownIncidentId = null;
       state.profileDirty = false;
       state.dismissedSevereIds.clear();
       state.knownSevereIds.clear();
       state.workspaceRole = 'Reporter';
+      clearAccessDeniedBanner();
+      clearSelectedPhotos();
+      clearResponderRoute();
       resetAllFilters();
       stopPolling();
       updateSevereBanner();
       await syncAllData({ silent: true });
+      navigateTo('/', { replace: true, scroll: false });
       pushToast({ title: 'Signed Out', body: 'Session closed cleanly.' });
     });
 
     $('#open-profile-btn').addEventListener('click', () => {
-      state.workspaceRole = 'Profile';
-      state.profileDirty = false;
-      renderWorkspaceTabs();
-      refreshMyProfile();
-      $('#role-workspace').scrollIntoView({ behavior: 'smooth' });
+      if (!state.currentUser) {
+        navigateTo('/login', { scroll: false });
+        return;
+      }
+      navigateTo(`/${state.currentUser.role.toLowerCase()}/profile`, { scroll: true });
     });
 
     // Hero & Banner Actions
     $('#hero-report-btn').addEventListener('click', () => {
-      state.workspaceRole = 'Reporter';
-      renderWorkspaceTabs();
-      $('#role-workspace').scrollIntoView({ behavior: 'smooth' });
       if (state.currentUser?.role === 'Reporter') {
-        $('#inc-title').focus();
+        navigateTo('/reporter/dashboard', { scroll: true });
+        $('#inc-title')?.focus();
+      } else if (state.currentUser) {
+        navigateTo(getDefaultDashboardPath(state.currentUser.role), { scroll: true });
       } else {
-        openAuthModal('Reporter');
+        state.pendingRedirect = '/reporter/dashboard';
+        navigateTo('/login?redirect=%2Freporter%2Fdashboard', { scroll: false });
       }
     });
 
     $('#hero-auth-btn').addEventListener('click', () => {
       if (state.currentUser) {
-        state.workspaceRole = state.currentUser.role;
-        renderWorkspaceTabs();
-        $('#role-workspace').scrollIntoView({ behavior: 'smooth' });
+        navigateTo(getDefaultDashboardPath(state.currentUser.role), { scroll: true });
       } else {
-        openAuthModal('Reporter');
+        navigateTo('/login', { scroll: false });
       }
     });
 
@@ -2759,40 +4541,160 @@
       }
     });
 
-    // Workspace Tabs
+    // Workspace Tabs -> synced cleanly with History API URLs
     $$('.role-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
-        state.workspaceRole = tab.dataset.workspaceRole;
-        renderWorkspaceTabs();
-        if (state.workspaceRole === 'Profile') {
-          state.profileDirty = false;
-          refreshMyProfile();
+        const requested = tab.dataset.workspaceRole;
+        if (!state.currentUser) {
+          state.workspaceRole = requested;
+          renderWorkspaceTabs();
+          return;
         }
+        const path = getRoleSubRoutePath(
+          state.currentUser.role,
+          requested,
+          state.currentUser.role === 'Coordinator' ? state.coordSubTab : state.respSubTab
+        );
+        navigateTo(path, { scroll: false });
       });
     });
 
     // Coordinator Sub-Tabs
     $$('[data-coord-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.coordSubTab = btn.dataset.coordTab;
-        renderCoordinatorDesk();
+        const sub = btn.dataset.coordTab;
+        if (state.currentUser?.role === 'Coordinator') {
+          navigateTo(getRoleSubRoutePath('Coordinator', 'Coordinator', sub), { scroll: false });
+        } else {
+          state.coordSubTab = sub;
+          renderCoordinatorDesk();
+        }
       });
     });
 
     // Responder Sub-Tabs
     $$('[data-resp-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.respSubTab = btn.dataset.respTab;
-        renderResponderDesk();
+        const sub = btn.dataset.respTab;
+        if (state.currentUser?.role === 'Responder') {
+          navigateTo(getRoleSubRoutePath('Responder', 'Responder', sub), { scroll: false });
+        } else {
+          state.respSubTab = sub;
+          renderResponderDesk();
+        }
       });
     });
 
-    // Reporter Create Incident Form (POST /api/incidents)
+    // Reporter Location Picker Controls & Photo Selection
+    $('#use-my-location-btn').addEventListener('click', () => {
+      if (state.currentUser?.role !== 'Reporter') return;
+      if (!navigator.geolocation) {
+        showFormError('#reporter-form-error', {
+          message: 'Geolocation is not supported by your browser. Click the map or enter coordinates manually.',
+        });
+        return;
+      }
+      const status = $('#reporter-picker-status');
+      if (status) status.textContent = 'Requesting current GPS location...';
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          showFormError('#reporter-form-error', null);
+          setReporterPinCoordinates(pos.coords.latitude, pos.coords.longitude, { lookupAddress: true });
+        },
+        (geoErr) => {
+          const msg =
+            geoErr.code === 1
+              ? 'Location permission denied. Click directly on the map or enter coordinates manually.'
+              : 'Unable to determine your GPS position. Click on the map to pin the location.';
+          if (status) status.textContent = msg;
+          showFormError('#reporter-form-error', { message: msg });
+        },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+      );
+    });
+
+    $('#clear-pin-btn').addEventListener('click', () => {
+      $('#inc-lat').value = '';
+      $('#inc-lng').value = '';
+      if (mapState.pickerMarker) {
+        mapState.pickerMarker.remove();
+        mapState.pickerMarker = null;
+      }
+      updateFallbackPickerPin();
+      const status = $('#reporter-picker-status');
+      if (status) status.textContent = 'Click anywhere on the map to pin the exact incident coordinates.';
+    });
+
+    ['#inc-lat', '#inc-lng'].forEach((sel) => {
+      $(sel)?.addEventListener('change', () => {
+        const lat = Number($('#inc-lat').value);
+        const lng = Number($('#inc-lng').value);
+        if (
+          $('#inc-lat').value.trim() !== '' &&
+          $('#inc-lng').value.trim() !== '' &&
+          Number.isFinite(lat) &&
+          Number.isFinite(lng) &&
+          lat >= -90 &&
+          lat <= 90 &&
+          lng >= -180 &&
+          lng <= 180
+        ) {
+          setReporterPinCoordinates(lat, lng, { lookupAddress: false });
+        } else {
+          updateFallbackPickerPin();
+        }
+      });
+    });
+
+    $('#inc-images').addEventListener('change', (e) => {
+      showFormError('#reporter-form-error', null);
+      const picked = Array.from(e.target.files || []);
+      const errors = [];
+
+      for (const file of picked) {
+        if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+          errors.push(`"${file.name}" is not a supported JPEG, PNG, or WebP image.`);
+          continue;
+        }
+        if (file.size > MAX_IMAGE_SIZE) {
+          errors.push(`"${file.name}" exceeds the 5MB size limit.`);
+          continue;
+        }
+        if (state.selectedFiles.length >= MAX_IMAGE_COUNT) {
+          errors.push(`Maximum of ${MAX_IMAGE_COUNT} photographs allowed per incident.`);
+          break;
+        }
+        state.selectedFiles.push({
+          file,
+          previewUrl: URL.createObjectURL(file),
+        });
+      }
+
+      if (errors.length > 0) {
+        showFormError('#reporter-form-error', { message: 'Some selected files were skipped:', errors });
+      }
+      e.target.value = '';
+      renderSelectedPhotoPreviews();
+    });
+
+    // Responder Mapbox Directions Controls
+    $('#resp-route-gps-btn').addEventListener('click', () => {
+      calculateResponderRoute(state.selectedIncidentId);
+    });
+
+    $('#resp-clear-route-btn').addEventListener('click', () => {
+      clearResponderRoute();
+    });
+
+    // Reporter Create Incident Form (POST /api/incidents with JSON or FormData)
     $('#report-incident-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       showFormError('#reporter-form-error', null);
       const btn = $('#submit-incident-btn');
       btn.disabled = true;
+      const hasPhotos = state.selectedFiles.length > 0;
+      btn.textContent = hasPhotos ? 'Uploading photographs & submitting...' : 'Submitting Incident...';
 
       try {
         const location = {
@@ -2805,29 +4707,59 @@
         const rawLat = $('#inc-lat').value.trim();
         const rawLng = $('#inc-lng').value.trim();
         if (rawLat !== '' || rawLng !== '') {
-          const coords = {};
-          if (rawLat !== '') coords.lat = Number(rawLat);
-          if (rawLng !== '') coords.lng = Number(rawLng);
-          location.coordinates = coords;
+          if (rawLat === '' || rawLng === '') {
+            throw new Error('Provide both latitude and longitude, or clear both.');
+          }
+          location.coordinates = {
+            lat: Number(rawLat),
+            lng: Number(rawLng),
+          };
         }
 
-        const res = await apiRequest('/api/incidents', {
-          method: 'POST',
-          body: {
+        let requestBody;
+        if (hasPhotos) {
+          const fd = new FormData();
+          fd.append('title', $('#inc-title').value.trim());
+          fd.append('category', $('#inc-category').value);
+          fd.append('severity', $('#inc-severity').value);
+          fd.append('description', $('#inc-description').value.trim());
+          fd.append('location', JSON.stringify(location));
+          state.selectedFiles.forEach((entry) => {
+            fd.append('images', entry.file);
+          });
+          requestBody = fd;
+        } else {
+          requestBody = {
             title: $('#inc-title').value.trim(),
             category: $('#inc-category').value,
             severity: $('#inc-severity').value,
             description: $('#inc-description').value.trim(),
             location,
-          },
+          };
+        }
+
+        const res = await apiRequest('/api/incidents', {
+          method: 'POST',
+          body: requestBody,
         });
 
         e.target.reset();
+        clearSelectedPhotos();
+        if (mapState.pickerMarker) {
+          mapState.pickerMarker.remove();
+          mapState.pickerMarker = null;
+        }
+        updateFallbackPickerPin();
+        const pickerStatus = $('#reporter-picker-status');
+        if (pickerStatus) {
+          pickerStatus.textContent = 'Click anywhere on the map to pin the exact incident coordinates.';
+        }
+
         state.selectedIncidentId = res.data.incident._id;
         await syncAllData();
         pushToast({
           title: `Incident Reported (${shortId(res.data.incident._id)})`,
-          body: 'Report persisted to database and queued for Coordinator review.',
+          body: 'Report saved and notifications dispatched.',
           variant: 'success',
         });
         $('#tracker-section').scrollIntoView({ behavior: 'smooth' });
@@ -2835,6 +4767,10 @@
         showFormError('#reporter-form-error', err);
       } finally {
         btn.disabled = false;
+        btn.textContent =
+          state.currentUser?.role === 'Reporter'
+            ? 'Submit Emergency Incident'
+            : 'Sign In as Reporter to Submit';
       }
     });
 
@@ -3121,6 +5057,15 @@
 
     // Delegated Clicks across lists, tracker, tables, and cards
     document.addEventListener('click', async (e) => {
+      if (
+        e.target.closest('.mapboxgl-popup') &&
+        e.target.closest(
+          '[data-view-inc-detail], [data-review-inc], [data-prioritise-inc], [data-dispatch-inc], [data-edit-inc], [data-delete-inc], [data-responder-status], [data-progress-inc], [data-navigate-inc]'
+        )
+      ) {
+        closeOpenMapPopups();
+      }
+
       const authTrigger = e.target.closest('[data-open-auth]');
       if (authTrigger) {
         openAuthModal(authTrigger.dataset.openAuth || 'Reporter');
@@ -3253,6 +5198,92 @@
       const viewUser = e.target.closest('[data-view-user]');
       if (viewUser) {
         openEditUserModal(viewUser.dataset.viewUser);
+        return;
+      }
+
+      const removePhoto = e.target.closest('[data-remove-photo]');
+      if (removePhoto) {
+        const idx = Number(removePhoto.dataset.removePhoto);
+        const removed = state.selectedFiles.splice(idx, 1)[0];
+        if (removed?.previewUrl) {
+          try {
+            URL.revokeObjectURL(removed.previewUrl);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+        renderSelectedPhotoPreviews();
+        return;
+      }
+
+      const deleteNotifBtn = e.target.closest('[data-delete-notif]');
+      if (deleteNotifBtn) {
+        const notifId = deleteNotifBtn.dataset.deleteNotif;
+        try {
+          const res = await apiRequest(`/api/notifications/${notifId}`, { method: 'DELETE' });
+          state.notifications = state.notifications.filter((n) => n._id !== notifId);
+          if (res?.meta?.unreadCount !== undefined) {
+            state.unreadNotificationCount = res.meta.unreadCount;
+          }
+          renderNotifications();
+          pushToast({ title: 'Notification Deleted', body: 'Notification removed.' });
+        } catch (err) {
+          pushToast({ title: 'Delete Failed', body: err.message, variant: 'severe' });
+        }
+        return;
+      }
+
+      const notifBtn = e.target.closest('[data-notif-id]');
+      if (notifBtn) {
+        const notifId = notifBtn.dataset.notifId;
+        const incId = notifBtn.dataset.notifIncident;
+        try {
+          const res = await apiRequest(`/api/notifications/${notifId}/read`, { method: 'PATCH' });
+          state.notifications = state.notifications.map((n) =>
+            n._id === notifId ? { ...n, isRead: true } : n
+          );
+          if (res?.meta?.unreadCount !== undefined) {
+            state.unreadNotificationCount = res.meta.unreadCount;
+          }
+          renderNotifications();
+        } catch {
+          // Proceed to focus incident even if read mark fails
+        }
+        state.notifPanelOpen = false;
+        $('#notif-panel')?.classList.add('hidden');
+        $('#notif-bell-btn')?.setAttribute('aria-expanded', 'false');
+        if (incId) {
+          state.selectedIncidentId = incId;
+          await loadIncidentDetail(incId);
+          renderAll();
+          $('#tracker-section')?.scrollIntoView({ behavior: 'smooth' });
+        }
+        return;
+      }
+
+      const detailTrigger = e.target.closest('[data-view-inc-detail]');
+      if (detailTrigger) {
+        openIncidentDetailModal(detailTrigger.dataset.viewIncDetail);
+        return;
+      }
+
+      const progressTrigger = e.target.closest('[data-progress-inc]');
+      if (progressTrigger) {
+        openProgressNoteModal(progressTrigger.dataset.progressInc);
+        return;
+      }
+
+      const navTrigger = e.target.closest('[data-navigate-inc]');
+      if (navTrigger) {
+        const incId = navTrigger.dataset.navigateInc;
+        navigateTo('/responder/dashboard', { scroll: true });
+        await calculateResponderRoute(incId);
+        return;
+      }
+
+      const fallbackRouteBtn = e.target.closest('#resp-fallback-route-btn');
+      if (fallbackRouteBtn) {
+        await calculateResponderRoute(fallbackRouteBtn.dataset.fallbackInc, { allowBaseFallback: true });
       }
     });
 
@@ -3278,27 +5309,31 @@
   }
 
   // =========================================================
-  // Initialization & OAuth Callback Handling
+  // Initialization, SPA Route Restore & OAuth Callback Handling
   // =========================================================
 
   async function init() {
     bindEvents();
 
-    // Handle Google OAuth callback redirects (/login?error=... or /dashboard)
     const params = new URLSearchParams(window.location.search);
     const oauthError = params.get('error');
-    const wasDashboardRedirect = window.location.pathname === '/dashboard';
-
-    if (window.location.pathname !== '/' || window.location.search) {
-      window.history.replaceState({}, '', '/');
+    const wasDenied = params.get('denied') === '1';
+    const redirectParam = params.get('redirect');
+    if (isSafeLocalRoutePath(redirectParam)) {
+      state.pendingRedirect = redirectParam;
     }
 
     try {
       const statusRes = await apiRequest('/api/auth/status');
+      state.csrfToken = statusRes.data?.csrfToken || state.csrfToken;
       state.googleOAuthConfigured = Boolean(statusRes.data?.googleOAuthConfigured);
+      state.mapboxPublicToken = statusRes.data?.mapboxPublicToken || '';
+      state.mapboxConfigured = Boolean(statusRes.data?.mapboxConfigured && state.mapboxPublicToken);
+      state.cloudinaryConfigured = Boolean(statusRes.data?.cloudinaryConfigured);
       state.currentUser = statusRes.data?.authenticated ? statusRes.data.user : null;
       if (state.currentUser) {
         state.workspaceRole = state.currentUser.role;
+        connectSocketClient();
         startPolling();
       }
     } catch {
@@ -3307,16 +5342,22 @@
 
     await syncAllData({ silent: true });
 
+    // Clean only transient query flags (?error, ?denied) while preserving the active route path
+    if (oauthError || wasDenied) {
+      const cleanPath = normalizeRoutePath(window.location.pathname);
+      window.history.replaceState({}, '', cleanPath);
+    }
+
+    applyRouteFromLocation({ scroll: window.location.pathname !== '/' });
+
     if (oauthError) {
       openAuthModal('Reporter');
       showFormError('#auth-modal-error', { message: oauthError });
       pushToast({ title: 'Google Authentication Failed', body: oauthError, variant: 'severe' });
-    } else if (wasDashboardRedirect && state.currentUser) {
-      pushToast({
-        title: `Welcome, ${state.currentUser.name}`,
-        body: 'Authenticated via Google OAuth 2.0.',
-        variant: 'success',
-      });
+    } else if (wasDenied && state.currentUser) {
+      const msg = `Access denied: ${state.currentUser.role} accounts cannot view that dashboard.`;
+      showAccessDeniedBanner(msg);
+      pushToast({ title: 'Access Denied', body: msg, variant: 'severe' });
     }
   }
 

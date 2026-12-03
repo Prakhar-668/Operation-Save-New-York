@@ -19,6 +19,7 @@ const {
   dispatchTeamToIncident,
   transitionResponderIncidentStatus,
 } = require('../utils/workflowHelpers');
+const { notifyAssignmentCancelled } = require('../utils/notificationService');
 
 /**
  * POST /api/assignments
@@ -159,7 +160,7 @@ const updateAssignmentStatus = asyncHandler(async (req, res) => {
     }
     await assignment.save();
 
-    await Incident.findOneAndUpdate(
+    const cancelledIncident = await Incident.findOneAndUpdate(
       { _id: assignment.incident, status: INCIDENT_STATUS.DISPATCHED },
       {
         $set: { status: INCIDENT_STATUS.PRIORITISED, assignedTeam: null },
@@ -173,8 +174,18 @@ const updateAssignmentStatus = asyncHandler(async (req, res) => {
             updatedAt: new Date(),
           },
         },
-      }
+      },
+      { new: true }
     );
+
+    if (cancelledIncident) {
+      await notifyAssignmentCancelled({
+        incident: cancelledIncident,
+        teamId: assignment.team,
+        coordinatorId: req.user._id,
+        notes,
+      });
+    }
 
     const updatedTeam = await Team.findByIdAndUpdate(
       assignment.team,

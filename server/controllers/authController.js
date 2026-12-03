@@ -6,8 +6,17 @@ const { sendSuccess } = require('../utils/apiResponse');
 const { SESSION_COOKIE_NAME } = require('../config/session');
 const { ROLES, AUTH_PROVIDERS } = require('../utils/constants');
 const { pickFields } = require('../utils/validators');
+const {
+  issueCsrfToken,
+  clearCsrfCookie,
+} = require('../middleware/securityMiddleware');
+const {
+  getDefaultDashboardPath,
+  resolveAuthorizedRedirect,
+} = require('../utils/routePaths');
+const { disconnectUserSockets } = require('../config/socket');
 
-const establishRegeneratedSession = (req, user) =>
+const establishRegeneratedSession = (req, res, user, env) =>
   new Promise((resolve, reject) => {
     req.session.regenerate((regenErr) => {
       if (regenErr) {
@@ -17,11 +26,12 @@ const establishRegeneratedSession = (req, user) =>
         if (loginErr) {
           return reject(loginErr);
         }
+        const csrfToken = issueCsrfToken(req, res, env, { rotate: true });
         req.session.save((saveErr) => {
           if (saveErr) {
             return reject(saveErr);
           }
-          resolve();
+          resolve(csrfToken);
         });
       });
     });
@@ -55,12 +65,16 @@ const createAuthController = (env) => {
       profile: allowedProfile,
     });
 
-    await establishRegeneratedSession(req, user);
+    const csrfToken = await establishRegeneratedSession(req, res, user, env);
 
     return sendSuccess(res, {
       statusCode: 201,
       message: 'Reporter account registered successfully',
-      data: { user: user.toJSON() },
+      data: {
+        user: user.toJSON(),
+        redirectTo: getDefaultDashboardPath(user.role),
+        csrfToken,
+      },
     });
   });
 
@@ -75,11 +89,15 @@ const createAuthController = (env) => {
       }
 
       try {
-        await establishRegeneratedSession(req, user);
+        const csrfToken = await establishRegeneratedSession(req, res, user, env);
         return sendSuccess(res, {
           statusCode: 200,
           message: 'Logged in successfully',
-          data: { user: user.toJSON() },
+          data: {
+            user: user.toJSON(),
+            redirectTo: getDefaultDashboardPath(user.role),
+            csrfToken,
+          },
         });
       } catch (sessionErr) {
         return next(sessionErr);
@@ -97,10 +115,32 @@ const createAuthController = (env) => {
       );
     }
 
+    if (req.session) {
+      req.session.oauthReturnTo = resolveAuthorizedRedirect(req.query?.returnTo, ROLES.REPORTER);
+    }
+
     return passport.authenticate('google', {
       scope: ['profile', 'email'],
       prompt: 'select_account',
     })(req, res, next);
+  };
+
+  const extractOAuthErrorDetail = (err) => {
+    const raw = err?.oauthError?.data;
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed.error_description || parsed.error || raw;
+      } catch {
+        return raw;
+      }
+    }
+    return (
+      err?.oauthError?.message ||
+      err?.oauthError?.code ||
+      err?.message ||
+      'Google authentication failed'
+    );
   };
 
   const googleCallback = (req, res, next) => {
@@ -110,7 +150,15 @@ const createAuthController = (env) => {
 
     passport.authenticate('google', async (err, user, info) => {
       if (err) {
-        return next(err);
+        console.error('[Google OAuth Callback Error]', err.message, err.oauthError || '');
+        const detail = extractOAuthErrorDetail(err);
+        const friendlyMessage =
+          err.name === 'InternalOAuthError'
+            ? `Google Sign-In failed (${detail}). Check internet/proxy connectivity and Google OAuth credentials.`
+            : detail;
+        return res.redirect(
+          `${env.PRIMARY_CLIENT_URL}/login?error=${encodeURIComponent(friendlyMessage)}`
+        );
       }
 
       if (!user) {
@@ -118,9 +166,12 @@ const createAuthController = (env) => {
         return res.redirect(`${env.PRIMARY_CLIENT_URL}/login?error=${reason}`);
       }
 
+      const savedReturnTo = req.session?.oauthReturnTo;
+
       try {
-        await establishRegeneratedSession(req, user);
-        return res.redirect(`${env.PRIMARY_CLIENT_URL}/dashboard`);
+        await establishRegeneratedSession(req, res, user, env);
+        const safePath = resolveAuthorizedRedirect(savedReturnTo, user.role);
+        return res.redirect(`${env.PRIMARY_CLIENT_URL}${safePath}`);
       } catch (sessionErr) {
         return next(sessionErr);
       }
@@ -128,6 +179,9 @@ const createAuthController = (env) => {
   };
 
   const logout = (req, res, next) => {
+    const userId = req.user?._id ? String(req.user._id) : null;
+    const io = req.app?.get('io');
+
     req.logout((logoutErr) => {
       if (logoutErr) {
         return next(logoutErr);
@@ -135,6 +189,8 @@ const createAuthController = (env) => {
 
       if (!req.session) {
         res.clearCookie(SESSION_COOKIE_NAME);
+        clearCsrfCookie(res, env);
+        disconnectUserSockets(io, userId);
         return sendSuccess(res, { message: 'Logged out successfully' });
       }
 
@@ -148,6 +204,8 @@ const createAuthController = (env) => {
           secure: env.IS_PRODUCTION,
           sameSite: env.IS_PRODUCTION ? 'none' : 'lax',
         });
+        clearCsrfCookie(res, env);
+        disconnectUserSockets(io, userId);
 
         return sendSuccess(res, { message: 'Logged out successfully' });
       });
@@ -161,14 +219,28 @@ const createAuthController = (env) => {
     });
   };
 
+  const getCsrfToken = (req, res) => {
+    const csrfToken = issueCsrfToken(req, res, env);
+    return sendSuccess(res, {
+      message: 'CSRF token issued',
+      data: { csrfToken },
+    });
+  };
+
   const getSessionStatus = (req, res) => {
     const authenticated = Boolean(req.isAuthenticated && req.isAuthenticated() && req.user);
+    const csrfToken = issueCsrfToken(req, res, env);
     return sendSuccess(res, {
       message: 'Session status retrieved',
       data: {
         authenticated,
         user: authenticated ? req.user : null,
+        csrfToken,
+        defaultDashboard: authenticated ? getDefaultDashboardPath(req.user.role) : '/',
         googleOAuthConfigured: env.IS_GOOGLE_OAUTH_CONFIGURED,
+        mapboxPublicToken: env.MAPBOX_PUBLIC_TOKEN,
+        mapboxConfigured: env.IS_MAPBOX_CONFIGURED,
+        cloudinaryConfigured: env.IS_CLOUDINARY_CONFIGURED,
       },
     });
   };
@@ -180,6 +252,7 @@ const createAuthController = (env) => {
     googleCallback,
     logout,
     getMe,
+    getCsrfToken,
     getSessionStatus,
   };
 };

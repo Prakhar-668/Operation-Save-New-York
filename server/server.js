@@ -1,6 +1,8 @@
+const http = require('http');
 const { getEnv } = require('./config/env');
 const { connectDB, disconnectDB } = require('./config/db');
 const { createApp } = require('./app');
+const { createSocketServer } = require('./config/socket');
 
 const startServer = async () => {
   const env = getEnv();
@@ -9,7 +11,14 @@ const startServer = async () => {
   console.log('Connected to MongoDB');
 
   const app = createApp(env);
-  const server = app.listen(env.PORT, () => {
+  const httpServer = http.createServer(app);
+  const io = createSocketServer(httpServer, {
+    env,
+    sessionMiddleware: app.locals.sessionMiddleware,
+  });
+  app.set('io', io);
+
+  httpServer.listen(env.PORT, () => {
     console.log(
       `Operation: Save New York API server running in ${env.NODE_ENV} mode on port ${env.PORT}`
     );
@@ -17,10 +26,12 @@ const startServer = async () => {
 
   const shutdown = async (signal) => {
     console.log(`\nReceived ${signal}. Shutting down gracefully...`);
-    server.close(async () => {
-      await disconnectDB();
-      console.log('Server and MongoDB connection closed');
-      process.exit(0);
+    io.close(() => {
+      httpServer.close(async () => {
+        await disconnectDB();
+        console.log('Server and MongoDB connection closed');
+        process.exit(0);
+      });
     });
   };
 

@@ -1,7 +1,20 @@
 const Incident = require('../models/Incident');
+const Team = require('../models/Team');
 const AppError = require('../utils/AppError');
 const asyncHandler = require('../utils/asyncHandler');
 const { sendSuccess } = require('../utils/apiResponse');
+const { getEnv } = require('../config/env');
+const {
+  uploadIncidentImagesToCloudinary,
+  deleteCloudinaryImages,
+} = require('../config/cloudinary');
+const {
+  notifyIncidentCreated,
+  notifyIncidentReviewed,
+  notifyIncidentPrioritised,
+  notifyIncidentProgressNote,
+  notifyIncidentDetailsUpdated,
+} = require('../utils/notificationService');
 const {
   ROLES,
   INCIDENT_STATUS,
@@ -43,30 +56,55 @@ const sanitizeLocationInput = (locationInput) => {
 
 /**
  * POST /api/incidents
- * Reporter-only: Submit a new emergency incident (always starts as Reported).
+ * Reporter-only: Submit a new emergency incident with optional Cloudinary photographs.
  */
 const createIncident = asyncHandler(async (req, res) => {
+  const env = req.app?.locals?.env || getEnv();
+  const uploader = req.app?.locals?.imageUploader || uploadIncidentImagesToCloudinary;
+  const deleter = req.app?.locals?.imageDeleter || deleteCloudinaryImages;
   const location = sanitizeLocationInput(req.body.location);
 
-  const incident = await Incident.create({
-    title: req.body.title,
-    description: req.body.description,
-    category: req.body.category,
-    severity: req.body.severity || 'Medium',
-    location,
-    reporter: req.user._id,
-    status: INCIDENT_STATUS.REPORTED,
-    priority: null,
-    assignedTeam: null,
-    progressUpdates: [
-      {
-        status: INCIDENT_STATUS.REPORTED,
-        note: 'Incident reported by citizen',
-        updatedBy: req.user._id,
-        updatedAt: new Date(),
-      },
-    ],
-  });
+  let uploadedImages = [];
+  if (Array.isArray(req.files) && req.files.length > 0) {
+    uploadedImages = await uploader(req.files, env);
+  }
+
+  let incident;
+  try {
+    incident = await Incident.create({
+      title: req.body.title,
+      description: req.body.description,
+      category: req.body.category,
+      severity: req.body.severity || 'Medium',
+      location,
+      images: uploadedImages,
+      reporter: req.user._id,
+      status: INCIDENT_STATUS.REPORTED,
+      priority: null,
+      assignedTeam: null,
+      progressUpdates: [
+        {
+          status: INCIDENT_STATUS.REPORTED,
+          note:
+            uploadedImages.length > 0
+              ? `Incident reported by citizen with ${uploadedImages.length} photograph(s)`
+              : 'Incident reported by citizen',
+          updatedBy: req.user._id,
+          updatedAt: new Date(),
+        },
+      ],
+    });
+  } catch (err) {
+    if (uploadedImages.length > 0) {
+      await deleter(
+        uploadedImages.map((img) => img.publicId),
+        env
+      );
+    }
+    throw err;
+  }
+
+  await notifyIncidentCreated({ incident, reporterId: req.user._id });
 
   const populatedIncident = await Incident.findById(incident._id)
     .populate('reporter', 'name email')
@@ -252,6 +290,15 @@ const updateIncident = asyncHandler(async (req, res) => {
 
   await incident.save();
 
+  await notifyIncidentDetailsUpdated({
+    incident,
+    actor: req.user,
+    summary:
+      req.user.role === ROLES.COORDINATOR
+        ? `Incident details or location updated by coordinator ${req.user.name}.`
+        : `Reporter ${req.user.name} updated the incident details.`,
+  });
+
   const updatedIncident = await Incident.findById(incident._id)
     .populate('reporter', 'name email')
     .populate('assignedTeam', 'name teamType status')
@@ -297,7 +344,15 @@ const deleteIncident = asyncHandler(async (req, res) => {
     }
   }
 
+  const env = req.app?.locals?.env || getEnv();
+  const deleter = req.app?.locals?.imageDeleter || deleteCloudinaryImages;
+  const publicIds = (incident.images || []).map((img) => img.publicId).filter(Boolean);
+
   await incident.deleteOne();
+
+  if (publicIds.length > 0) {
+    await deleter(publicIds, env);
+  }
 
   return sendSuccess(res, {
     message: 'Incident deleted successfully',
@@ -340,6 +395,8 @@ const reviewIncident = asyncHandler(async (req, res) => {
 
   await incident.save();
 
+  await notifyIncidentReviewed({ incident, coordinatorId: req.user._id });
+
   const updatedIncident = await Incident.findById(incident._id)
     .populate('reporter', 'name email')
     .populate('assignedTeam', 'name teamType status')
@@ -354,7 +411,7 @@ const reviewIncident = asyncHandler(async (req, res) => {
 
 /**
  * PATCH /api/incidents/:id/prioritise
- * Coordinator-only: Transitions Reviewed -> Prioritised and sets priority.
+ * Coordinator-only: Transitions Reviewed -> Prioritised, or updates priority on active Prioritised/Dispatched/In Progress incidents.
  */
 const prioritiseIncident = asyncHandler(async (req, res) => {
   const incident = await Incident.findById(req.params.id);
@@ -362,27 +419,42 @@ const prioritiseIncident = asyncHandler(async (req, res) => {
     throw new AppError('Incident not found', 404);
   }
 
-  if (incident.status !== INCIDENT_STATUS.REVIEWED) {
+  const allowedPrioritiseStates = [
+    INCIDENT_STATUS.REVIEWED,
+    INCIDENT_STATUS.PRIORITISED,
+    INCIDENT_STATUS.DISPATCHED,
+    INCIDENT_STATUS.IN_PROGRESS,
+  ];
+  if (!allowedPrioritiseStates.includes(incident.status)) {
     throw new AppError(
-      `Incident must be in '${INCIDENT_STATUS.REVIEWED}' status before prioritisation. Current status: '${incident.status}'.`,
+      `Incident must be reviewed before prioritisation and cannot be reprioritised once resolved. Current status: '${incident.status}'.`,
       400
     );
   }
 
   const { priority, severity, note } = req.body;
+  const isInitialPrioritisation = incident.status === INCIDENT_STATUS.REVIEWED;
   incident.priority = priority;
   if (severity) {
     incident.severity = severity;
   }
-  incident.status = INCIDENT_STATUS.PRIORITISED;
+  if (isInitialPrioritisation) {
+    incident.status = INCIDENT_STATUS.PRIORITISED;
+  }
   incident.progressUpdates.push({
-    status: INCIDENT_STATUS.PRIORITISED,
-    note: note || `Incident prioritised as ${priority}`,
+    status: incident.status,
+    note: note || `Incident priority set to ${priority}`,
     updatedBy: req.user._id,
     updatedAt: new Date(),
   });
 
   await incident.save();
+
+  await notifyIncidentPrioritised({
+    incident,
+    coordinatorId: req.user._id,
+    note,
+  });
 
   const updatedIncident = await Incident.findById(incident._id)
     .populate('reporter', 'name email')
@@ -460,6 +532,62 @@ const updateIncidentStatus = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * POST /api/incidents/:id/progress
+ * Coordinator or Assigned Responder: Record a progress update or field instruction without changing lifecycle stage.
+ */
+const addIncidentProgressUpdate = asyncHandler(async (req, res) => {
+  const incident = await Incident.findById(req.params.id);
+  if (!incident) {
+    throw new AppError('Incident not found', 404);
+  }
+
+  if (incident.status === INCIDENT_STATUS.RESOLVED) {
+    throw new AppError('Cannot add progress updates to a resolved incident', 400);
+  }
+
+  let teamName = 'Response Team';
+  if (req.user.role === ROLES.RESPONDER) {
+    const isAssignedMember = await isUserTeamMember(req.user._id, incident.assignedTeam);
+    if (!isAssignedMember) {
+      throw new AppError(
+        'You can only add progress updates for incidents assigned to your response team',
+        403
+      );
+    }
+    const team = await Team.findById(incident.assignedTeam).select('name');
+    if (team?.name) teamName = team.name;
+  }
+
+  const note = req.body.note.trim();
+  incident.progressUpdates.push({
+    status: incident.status,
+    note,
+    updatedBy: req.user._id,
+    updatedAt: new Date(),
+  });
+  await incident.save();
+
+  await notifyIncidentProgressNote({
+    incident,
+    actor: req.user,
+    teamName,
+    note,
+  });
+
+  const updatedIncident = await Incident.findById(incident._id)
+    .populate('reporter', 'name email')
+    .populate('assignedTeam', 'name teamType status')
+    .populate('verification.verifiedBy', 'name email')
+    .populate('progressUpdates.updatedBy', 'name role');
+
+  return sendSuccess(res, {
+    statusCode: 201,
+    message: 'Progress update added successfully',
+    data: { incident: updatedIncident },
+  });
+});
+
 module.exports = {
   createIncident,
   getIncidents,
@@ -470,5 +598,6 @@ module.exports = {
   prioritiseIncident,
   dispatchIncident,
   updateIncidentStatus,
+  addIncidentProgressUpdate,
 };
 

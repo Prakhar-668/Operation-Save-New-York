@@ -1,4 +1,6 @@
+const multer = require('multer');
 const AppError = require('../utils/AppError');
+const { MAX_IMAGE_SIZE_BYTES, MAX_INCIDENT_IMAGES } = require('../utils/constants');
 
 const handleMongooseValidationError = (err) => {
   const details = Object.values(err.errors).map((e) => e.message);
@@ -24,6 +26,17 @@ const errorHandler = (err, _req, res, _next) => {
 
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
     normalizedError = new AppError('Malformed JSON payload in request body', 400);
+  } else if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      const maxMb = Math.round(MAX_IMAGE_SIZE_BYTES / (1024 * 1024));
+      normalizedError = new AppError(`Each uploaded photograph must be ${maxMb}MB or smaller`, 400);
+    } else if (err.code === 'LIMIT_FILE_COUNT') {
+      normalizedError = new AppError(`You can upload at most ${MAX_INCIDENT_IMAGES} photographs per incident`, 400);
+    } else if (err.code === 'LIMIT_UNEXPECTED_FILE') {
+      normalizedError = new AppError('Unexpected upload field. Use the "images" field for photographs.', 400);
+    } else {
+      normalizedError = new AppError(err.message || 'File upload failed', 400);
+    }
   } else if (err.name === 'ValidationError') {
     normalizedError = handleMongooseValidationError(err);
   } else if (err.name === 'CastError') {

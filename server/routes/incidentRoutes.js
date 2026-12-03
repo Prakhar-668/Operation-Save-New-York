@@ -1,6 +1,8 @@
 const express = require('express');
 const incidentController = require('../controllers/incidentController');
 const { isAuthenticated, authorizeRoles } = require('../middleware/authMiddleware');
+const { sanitizeRequest } = require('../middleware/sanitizeMiddleware');
+const { uploadIncidentImages } = require('../middleware/uploadMiddleware');
 const { validateObjectId, validateRequest } = require('../middleware/validateMiddleware');
 const {
   validateCreateIncident,
@@ -9,6 +11,7 @@ const {
   validatePrioritiseIncident,
   validateDispatchIncident,
   validateIncidentStatusUpdate,
+  validateProgressNote,
 } = require('../utils/requestValidators');
 const { ROLES } = require('../utils/constants');
 
@@ -20,6 +23,8 @@ router
   .route('/')
   .post(
     authorizeRoles(ROLES.REPORTER),
+    uploadIncidentImages,
+    sanitizeRequest,
     validateRequest(validateCreateIncident),
     incidentController.createIncident
   )
@@ -65,6 +70,14 @@ router.patch(
   validateObjectId('id'),
   validateRequest(validateIncidentStatusUpdate),
   incidentController.updateIncidentStatus
+);
+
+router.post(
+  '/:id/progress',
+  authorizeRoles(ROLES.COORDINATOR, ROLES.RESPONDER),
+  validateObjectId('id'),
+  validateRequest(validateProgressNote),
+  incidentController.addIncidentProgressUpdate
 );
 
 module.exports = router;

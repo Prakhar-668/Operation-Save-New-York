@@ -10,6 +10,10 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
+  <link
+    href="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css"
+    rel="stylesheet"
+  />
   <link rel="stylesheet" href="/styles_opsny.css" />
 </head>
 <body>
@@ -48,11 +52,11 @@
       </a>
 
       <nav class="main-nav" id="main-nav" aria-label="Primary navigation">
-        <a href="#home" class="nav-link active">Overview</a>
-        <a href="#tracker-section" class="nav-link">Live Tracker</a>
-        <a href="#teams-panel" id="nav-teams-link" class="nav-link hidden">Response Teams</a>
-        <a href="#role-workspace" class="nav-link">Workspace</a>
-        <a href="#analytics-section" class="nav-link">Analytics</a>
+        <a href="/" data-route-link="overview" class="nav-link active" aria-current="page">Overview</a>
+        <a href="/reporter/track" data-route-link="tracker" id="nav-tracker-link" class="nav-link">Live Tracker</a>
+        <a href="/coordinator/teams" data-route-link="teams" id="nav-teams-link" class="nav-link hidden">Response Teams</a>
+        <a href="/reporter/dashboard" data-route-link="workspace" id="nav-workspace-link" class="nav-link">Workspace</a>
+        <a href="/#analytics-section" data-route-link="analytics" class="nav-link">Analytics</a>
       </nav>
 
       <div class="header-auth">
@@ -69,6 +73,34 @@
 
         <!-- Logged-In User Controls -->
         <div id="auth-logged-in" class="user-session hidden">
+          <div class="notif-wrap" id="notif-wrap">
+            <button
+              id="notif-bell-btn"
+              type="button"
+              class="notif-bell-btn"
+              aria-label="Notifications"
+              aria-expanded="false"
+              aria-controls="notif-panel"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+                <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+              </svg>
+              <span id="notif-unread-badge" class="notif-badge hidden">0</span>
+            </button>
+            <div id="notif-panel" class="notif-panel hidden" role="region" aria-label="Notifications">
+              <div class="notif-panel-head">
+                <strong>Notifications</strong>
+                <div class="action-stack">
+                  <button id="notif-open-center-btn" type="button" class="btn btn-ghost btn-xs">View All</button>
+                  <button id="notif-mark-all-btn" type="button" class="btn btn-ghost btn-xs">Mark all read</button>
+                </div>
+              </div>
+              <div id="notif-list" class="notif-list">
+                <div class="empty-state-box">No notifications yet.</div>
+              </div>
+            </div>
+          </div>
           <div class="user-badge">
             <span id="user-role-pill" class="role-pill"></span>
             <div class="user-meta">
@@ -107,6 +139,32 @@
   </header>
 
   <main>
+    <!-- Role/Route Access Denied Notice Banner -->
+    <div id="access-denied-banner" class="access-denied-banner hidden" role="alert">
+      <div class="container access-denied-inner">
+        <span id="access-denied-text">Access denied: you are not authorized to open that page.</span>
+        <button id="access-denied-dismiss" type="button" class="btn btn-ghost btn-xs">Dismiss</button>
+      </div>
+    </div>
+
+    <!-- Client-Side 404 Not Found View -->
+    <section id="page-404-view" class="section page-404-section hidden" aria-labelledby="page-404-title">
+      <div class="container">
+        <div class="card page-404-card">
+          <span class="mono-tag">HTTP 404 // ROUTE NOT FOUND</span>
+          <h1 id="page-404-title">Page Not Found</h1>
+          <p id="page-404-message" class="muted-text">
+            The requested URL does not match any active Operation: Save New York page.
+          </p>
+          <div class="action-stack" style="margin-top:1rem">
+            <button id="page-404-home-btn" type="button" class="btn btn-primary btn-sm">
+              Return to My Dashboard
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Hero Section -->
     <section id="home" class="hero-section">
       <div class="hero-bg" aria-hidden="true"></div>
@@ -393,19 +451,33 @@
               <div class="unit-quick-actions" id="tracker-role-actions"></div>
             </div>
 
-            <!-- Interactive NYC Sector Map -->
+            <!-- Incident Photographs Strip -->
+            <div id="track-photos-wrap" class="track-photos-wrap hidden">
+              <div class="timeline-header">
+                <h4>Uploaded Incident Photographs</h4>
+                <span id="track-photos-count" class="mono-small">0 photos</span>
+              </div>
+              <div id="track-photos" class="incident-photo-grid"></div>
+            </div>
+
+            <!-- Interactive NYC Sector Map (Mapbox GL with Tactical SVG Fallback) -->
             <div class="nyc-map-container">
               <div class="nyc-map-toolbar">
-                <span class="map-title">NYC Tactical Incident &amp; Unit Map</span>
+                <span class="map-title" id="tracker-map-title">NYC Incident Map</span>
                 <div class="map-legend">
-                  <span><i class="leg-dot leg-critical"></i> Critical / Urgent</span>
-                  <span><i class="leg-dot leg-active"></i> Active Incident</span>
-                  <span><i class="leg-dot leg-unit"></i> Available Team</span>
-                  <span><i class="leg-dot leg-route"></i> Active Assignment</span>
+                  <span><i class="leg-dot leg-critical"></i> Urgent / Critical</span>
+                  <span><i class="leg-dot leg-active"></i> High</span>
+                  <span><i class="leg-dot leg-medium"></i> Medium / Low</span>
+                  <span><i class="leg-dot leg-unit"></i> Resolved / Team</span>
                 </div>
               </div>
 
-              <div class="nyc-svg-stage">
+              <div id="nyc-mapbox-notice" class="map-config-banner hidden"></div>
+              <div id="nyc-mapbox-wrap" class="mapbox-stage hidden">
+                <div id="nyc-mapbox" class="mapbox-canvas" aria-label="Interactive Mapbox incident map"></div>
+              </div>
+
+              <div id="nyc-svg-stage" class="nyc-svg-stage">
                 <svg id="nyc-sector-map" viewBox="0 0 680 380" class="nyc-sector-svg" xmlns="http://www.w3.org/2000/svg">
                   <defs>
                     <pattern id="nycGrid" width="32" height="32" patternUnits="userSpaceOnUse">
@@ -488,6 +560,9 @@
             </button>
             <button type="button" class="role-tab hidden" id="tab-profile-desk" data-workspace-role="Profile">
               My Profile &amp; Security
+            </button>
+            <button type="button" class="role-tab hidden" id="tab-notifications-desk" data-workspace-role="Notifications">
+              Notifications
             </button>
           </div>
         </div>
@@ -584,12 +659,33 @@
                   <input id="inc-landmark" type="text" maxlength="150" placeholder="e.g., Near Empire State Building" />
                 </div>
                 <div class="form-group">
-                  <label for="inc-lat">Latitude (optional)</label>
-                  <input id="inc-lat" type="number" step="any" min="-90" max="90" placeholder="e.g., 40.7484" />
+                  <label for="inc-lat">Latitude</label>
+                  <input id="inc-lat" type="number" step="any" min="-90" max="90" placeholder="Click map or enter lat" />
                 </div>
                 <div class="form-group">
-                  <label for="inc-lng">Longitude (optional)</label>
-                  <input id="inc-lng" type="number" step="any" min="-180" max="180" placeholder="e.g., -73.9857" />
+                  <label for="inc-lng">Longitude</label>
+                  <input id="inc-lng" type="number" step="any" min="-180" max="180" placeholder="Click map or enter lng" />
+                </div>
+              </div>
+
+              <!-- Interactive Mapbox Location Picker -->
+              <div class="form-group">
+                <div class="picker-label-row">
+                  <label>Pin Incident Location on Map</label>
+                  <div class="action-stack">
+                    <button id="use-my-location-btn" type="button" class="btn btn-ghost btn-xs">
+                      Use My GPS Location
+                    </button>
+                    <button id="clear-pin-btn" type="button" class="btn btn-ghost btn-xs">
+                      Clear Pin
+                    </button>
+                  </div>
+                </div>
+                <div id="reporter-picker-status" class="mono-small" style="margin-bottom:0.35rem">
+                  Click anywhere on the map to pin the exact incident coordinates.
+                </div>
+                <div id="reporter-picker-map-wrap" class="picker-map-wrap">
+                  <div id="reporter-picker-map" class="mapbox-picker-canvas" aria-label="Select incident location on map"></div>
                 </div>
               </div>
 
@@ -603,6 +699,22 @@
                   maxlength="2000"
                   placeholder="Describe visible hazards, people affected, and access details..."
                 ></textarea>
+              </div>
+
+              <!-- Incident Photograph Upload (Multer + Cloudinary) -->
+              <div class="form-group">
+                <label for="inc-images">Incident Photographs (optional • JPEG, PNG, WebP • max 5 files, 5MB each)</label>
+                <div class="photo-upload-box">
+                  <input
+                    id="inc-images"
+                    name="images"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    multiple
+                  />
+                  <span id="inc-upload-note" class="mono-small"></span>
+                </div>
+                <div id="inc-image-previews" class="upload-preview-grid hidden"></div>
               </div>
 
               <button type="submit" id="submit-incident-btn" class="btn btn-danger btn-full">
@@ -952,13 +1064,29 @@
           <div id="resp-panel-incidents" class="resp-subpanel active card">
             <div class="card-head">
               <div>
-                <h3>Responder Field Operations Terminal</h3>
+                <h3>Responder Field Operations &amp; Navigation</h3>
                 <p class="muted-text">
-                  Update assigned incidents from Dispatched &rarr; In Progress &rarr; Resolved.
+                  View assigned incidents on Mapbox, calculate driving directions, and update field progress.
                 </p>
               </div>
-              <span class="pill-info">Field Updates</span>
+              <div class="action-stack">
+                <button id="resp-route-gps-btn" type="button" class="btn btn-primary btn-xs">
+                  Route from My GPS
+                </button>
+                <button id="resp-clear-route-btn" type="button" class="btn btn-ghost btn-xs hidden">
+                  Clear Route
+                </button>
+              </div>
             </div>
+
+            <div id="resp-nav-box" class="resp-nav-box">
+              <div id="resp-mapbox-notice" class="map-config-banner hidden"></div>
+              <div id="resp-mapbox-wrap" class="mapbox-stage mapbox-stage-sm hidden">
+                <div id="resp-mapbox" class="mapbox-canvas" aria-label="Responder navigation map"></div>
+              </div>
+              <div id="resp-directions-summary" class="directions-summary hidden"></div>
+            </div>
+
             <div id="responder-cards-grid" class="responder-grid"></div>
           </div>
 
@@ -1090,6 +1218,28 @@
                 <button type="submit" class="btn btn-primary btn-full">Update Password</button>
               </form>
             </div>
+          </div>
+        </div>
+
+        <!-- 5. Dedicated Notification Center Panel -->
+        <div id="desk-Notifications" class="desk-panel">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Real-Time Notification Center</h3>
+                <p class="muted-text">
+                  Authenticated updates scoped exclusively to your account and role.
+                </p>
+              </div>
+              <div class="action-stack">
+                <button type="button" class="filter-pill active" data-notif-filter="all">All</button>
+                <button type="button" class="filter-pill" data-notif-filter="unread">Unread</button>
+                <button id="notif-desk-mark-all" type="button" class="btn btn-primary btn-xs">
+                  Mark All Read
+                </button>
+              </div>
+            </div>
+            <div id="notif-desk-list" class="notif-desk-list"></div>
           </div>
         </div>
       </div>
@@ -1288,7 +1438,7 @@
           </button>
         </form>
 
-        <div id="google-oauth-wrap" class="hidden">
+        <div id="google-oauth-wrap">
           <div class="divider-or"><span>or</span></div>
           <button id="google-oauth-btn" type="button" class="btn-google">
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -1299,6 +1449,7 @@
             </svg>
             <span>Continue with Google</span>
           </button>
+          <p id="google-oauth-note" class="mono-small hidden" style="margin-top:0.45rem;text-align:center"></p>
         </div>
       </div>
 
@@ -1368,6 +1519,8 @@
     </div>
   </dialog>
 
+  <script src="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js"></script>
+  <script src="/socket.io/socket.io.js"></script>
   <script src="/script_opsny.js"></script>
 </body>
 </html>

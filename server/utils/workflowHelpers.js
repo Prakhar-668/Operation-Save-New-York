@@ -9,6 +9,10 @@ const {
   ASSIGNMENT_STATUS,
   ROLES,
 } = require('./constants');
+const {
+  notifyTeamDispatched,
+  notifyResponderStatusChange,
+} = require('./notificationService');
 
 /**
  * Checks whether a user is a member of the specified team.
@@ -186,6 +190,13 @@ const dispatchTeamToIncident = async ({ incidentId, teamId, coordinatorId, notes
     throw err;
   }
 
+  await notifyTeamDispatched({
+    incident: updatedIncident,
+    team: claimedTeam,
+    coordinatorId,
+    notes,
+  });
+
   const populatedIncident = await Incident.findById(updatedIncident._id)
     .populate('reporter', 'name email')
     .populate('assignedTeam', 'name teamType status')
@@ -307,6 +318,20 @@ const transitionResponderIncidentStatus = async ({
       400
     );
   }
+
+  let teamName = 'Response Team';
+  if (incident.assignedTeam) {
+    const teamDoc = await Team.findById(incident.assignedTeam).select('name');
+    if (teamDoc?.name) teamName = teamDoc.name;
+  }
+
+  await notifyResponderStatusChange({
+    incident,
+    teamName,
+    responderId: userId,
+    targetStatus,
+    note,
+  });
 
   return Incident.findById(incident._id)
     .populate('reporter', 'name email')
