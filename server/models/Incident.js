@@ -195,6 +195,69 @@ const incidentSchema = new mongoose.Schema(
       type: [incidentImageSchema],
       default: [],
     },
+    aiInsights: {
+      type: {
+        triage: {
+          type: {
+            type: String,
+            trim: true,
+          },
+          severity: { type: Number, min: 1, max: 4 },
+          severityLabel: { type: String, trim: true },
+          peopleAffected: { type: Number, min: 0 },
+          recommendedTeam: { type: String, trim: true },
+          hazardFlags: { type: [String], default: [] },
+          reason: { type: String, trim: true },
+          analyzedAt: { type: Date },
+          analyzedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        },
+        priorityScore: {
+          score: { type: Number, min: 0, max: 100 },
+          priority: { type: String, trim: true },
+          breakdown: {
+            severity: Number,
+            peopleAffected: Number,
+            waitingTime: Number,
+            hazards: Number,
+          },
+          calculatedAt: { type: Date },
+          calculatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        },
+        duplicateCheck: {
+          duplicateDetected: Boolean,
+          status: { type: String, trim: true },
+          bestMatch: {
+            incidentId: String,
+            title: String,
+            similarity: Number,
+          },
+          matches: {
+            type: [
+              {
+                incidentId: String,
+                title: String,
+                similarity: Number,
+                _id: false,
+              },
+            ],
+            default: [],
+          },
+          checkedAt: { type: Date },
+        },
+        visionSeverity: {
+          severity: { type: Number, min: 1, max: 4 },
+          severityLabel: { type: String, trim: true },
+          confidence: { type: Number, min: 0, max: 1 },
+          hazardFlags: { type: [String], default: [] },
+          reason: { type: String, trim: true },
+          imageUrl: { type: String, trim: true },
+          analyzedAt: { type: Date },
+          analyzedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        },
+      },
+      _id: false,
+      default: null,
+    },
     resolvedAt: {
       type: Date,
       default: null,

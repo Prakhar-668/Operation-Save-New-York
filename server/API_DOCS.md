@@ -290,3 +290,19 @@ Lifecycle: `Reported` → `Reviewed` → `Prioritised` → `Dispatched` → `In 
   - Clients are automatically placed in their own server-controlled room (`user:<userId>`); arbitrary client room join/subscribe events emit `security:error` (`FORBIDDEN_ROOM_ACTION`).
   - Events emitted strictly to intended recipients: `notification:new`, `notification:read`, `notification:read-all`, `notification:deleted`.
 
+---
+
+## 9. AI Emergency Intelligence APIs (`/api/ai`)
+
+All `/api/ai/*` endpoints require an active authenticated session (`401` if unauthenticated) and CSRF protection (`X-CSRF-Token` on mutations) and proxy requests securely to the FastAPI microservice (`AI_SERVICE_URL`).
+
+- `GET /api/ai/health` — Authenticated (`{ online, groqConfigured }`)
+- `GET /api/ai/chat/history` / `DELETE /api/ai/chat/history` — Authenticated (user-scoped `AiChatMessage` history)
+- `POST /api/ai/chat` — Authenticated (rate-limited; persists safety conversation strictly to `req.user._id`)
+- `POST /api/ai/triage/preview` — `Reporter` or `Coordinator` (rate-limited draft analysis)
+- `POST /api/ai/duplicate-preview` — `Reporter` (sanitized similarity notice only, no other reporters' titles/IDs) or `Coordinator`
+- `POST /api/ai/incidents/:id/triage` — `Coordinator` only (persists `aiInsights.triage`)
+- `POST /api/ai/incidents/:id/priority-score` — `Coordinator` only (persists weighted score `0–100` in `aiInsights.priorityScore`)
+- `POST /api/ai/incidents/:id/duplicate-check` — `Coordinator` only (persists `aiInsights.duplicateCheck`)
+- `POST /api/ai/incidents/:id/vision-severity` — `Coordinator`, owner `Reporter`, or assigned `Responder` (SSRF-safe lookup restricted to stored `incident.images`)
+

@@ -12,6 +12,7 @@ const ROLE_ALLOWED_ROUTES = Object.freeze({
   [ROLES.REPORTER]: [
     '/reporter/dashboard',
     '/reporter/track',
+    '/reporter/assistant',
     '/reporter/profile',
     '/reporter/notifications',
   ],

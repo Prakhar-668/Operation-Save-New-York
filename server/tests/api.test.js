@@ -32,6 +32,8 @@ const Incident = require('../models/Incident');
 const Team = require('../models/Team');
 const Assignment = require('../models/Assignment');
 const Notification = require('../models/Notification');
+const AiChatMessage = require('../models/AiChatMessage');
+const aiServiceClient = require('../services/aiService');
 const {
   ROLES,
   AUTH_PROVIDERS,
@@ -1464,6 +1466,297 @@ describe('Operation: Save New York Backend Integration Tests', () => {
       } else {
         process.env.HTTPS_PROXY = prevProxy;
       }
+    }
+  });
+
+  it('enforces RBAC, ownership, SSRF protection, and cross-user isolation on /api/ai endpoints and assistant SPA routes', async () => {
+    const anonClient = new TestClient(baseUrl);
+    assert.equal((await anonClient.request('/api/ai/health')).status, 401);
+    assert.equal((await anonClient.request('/api/ai/chat/history')).status, 401);
+    assert.equal(
+      (await anonClient.request('/api/ai/chat', { method: 'POST', body: { message: 'Fire in lobby' } })).status,
+      401
+    );
+
+    const repClient = new TestClient(baseUrl);
+    repClient.cookie = await createSessionCookieForUser(reporterUser._id);
+    const otherRepClient = new TestClient(baseUrl);
+    otherRepClient.cookie = await createSessionCookieForUser(otherReporterUser._id);
+    const coordClient = new TestClient(baseUrl);
+    await coordClient.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'chief@osny.gov', password: 'UpdatedStrongPassword!456' },
+    });
+    const respClient = new TestClient(baseUrl);
+    await respClient.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'alpha@osny.gov', password: TEST_PASSWORD },
+    });
+
+    // Assistant SPA route & AI Chat API are strictly limited to Reporters
+    assert.equal((await repClient.request('/reporter/assistant')).status, 200);
+    assert.equal((await coordClient.request('/reporter/assistant')).status, 302);
+    assert.equal((await respClient.request('/reporter/assistant')).status, 302);
+    assert.equal((await coordClient.request('/coordinator/assistant')).status, 404);
+    assert.equal((await respClient.request('/responder/assistant')).status, 404);
+    assert.equal(
+      (await coordClient.request('/api/ai/chat', { method: 'POST', body: { message: 'Safety check' } })).status,
+      403
+    );
+    assert.equal((await coordClient.request('/api/ai/chat/history')).status, 403);
+    assert.equal(
+      (await respClient.request('/api/ai/chat', { method: 'POST', body: { message: 'Safety check' } })).status,
+      403
+    );
+
+    // Create an incident with an uploaded photograph owned by Jane (reporterUser)
+    const incWithPhoto = await Incident.create({
+      title: 'Warehouse Smoke & Sparks',
+      description: 'Heavy smoke visible from third floor electrical room.',
+      category: 'Fire',
+      severity: 'High',
+      location: { address: '420 West St, New York, NY', borough: 'Manhattan' },
+      reporter: reporterUser._id,
+      images: [
+        {
+          url: 'https://res.cloudinary.com/demo/image/upload/v1/osny/incidents/smoke.jpg',
+          publicId: 'osny/incidents/smoke',
+          originalName: 'smoke.jpg',
+          mimeType: 'image/jpeg',
+          size: 2048,
+        },
+      ],
+    });
+
+    app.locals.aiClient = {
+      ...aiServiceClient,
+      checkAiHealth: async () => ({ online: true, groqConfigured: true }),
+      chatWithAi: async ({ message }) => ({
+        reply: `Evacuate safely regarding: ${message}`,
+        emergency: true,
+      }),
+      triageIncidentWithAi: async () => ({
+        type: 'Fire',
+        severity: 4,
+        peopleAffected: 12,
+        recommendedTeam: 'Fire',
+        hazardFlags: ['Heavy smoke', 'Electrical sparks'],
+        reason: 'Electrical fire with heavy smoke.',
+      }),
+      scorePriorityWithAi: async () => ({
+        score: 84,
+        priority: 'Urgent',
+        breakdown: { severity: 100, peopleAffected: 24, waitingTime: 10, hazards: 100 },
+      }),
+      detectDuplicateWithAi: async ({ existingIncidents }) => ({
+        duplicateDetected: false,
+        status: 'New Incident',
+        bestMatch: existingIncidents[0]
+          ? { incidentId: existingIncidents[0].incidentId, title: existingIncidents[0].title, similarity: 42 }
+          : null,
+        matches: existingIncidents[0]
+          ? [{ incidentId: existingIncidents[0].incidentId, title: existingIncidents[0].title, similarity: 42 }]
+          : [],
+      }),
+      assessVisionSeverityWithAi: async ({ imageUrl }) => ({
+        severity: 4,
+        severityLabel: 'Critical',
+        confidence: 0.91,
+        hazardFlags: ['Dense smoke plume'],
+        reason: `Assessed uploaded image ${imageUrl}`,
+      }),
+    };
+
+    try {
+      const healthRes = await repClient.request('/api/ai/health');
+      assert.equal(healthRes.status, 200);
+      assert.equal(healthRes.body.data.online, true);
+
+      // Chat history isolation between two Reporters
+      const chatRes = await repClient.request('/api/ai/chat', {
+        method: 'POST',
+        body: { message: 'There is heavy smoke in our stairwell, what should I do?', category: 'Fire' },
+      });
+      assert.equal(chatRes.status, 201);
+      assert.equal(chatRes.body.data.emergency, true);
+
+      const janeHist = await repClient.request('/api/ai/chat/history');
+      const johnHist = await otherRepClient.request('/api/ai/chat/history');
+      assert.equal(janeHist.body.data.messages.length, 2);
+      assert.equal(johnHist.body.data.messages.length, 0);
+
+      // John clearing his chat history does not delete Jane's
+      await otherRepClient.request('/api/ai/chat/history', { method: 'DELETE' });
+      assert.equal(await AiChatMessage.countDocuments({ user: reporterUser._id }), 2);
+
+      // Duplicate preview for Reporter strips other incidents' IDs/titles (prevents horizontal PII leakage)
+      const repDupPrev = await repClient.request('/api/ai/duplicate-preview', {
+        method: 'POST',
+        body: {
+          title: 'Smoke near pier',
+          description: 'Seeing smoke coming from building',
+          category: 'Fire',
+          location: { address: 'West St', borough: 'Manhattan' },
+        },
+      });
+      assert.equal(repDupPrev.status, 200);
+      assert.equal(repDupPrev.body.data.duplicateCheck.matches, undefined);
+      assert.equal(repDupPrev.body.data.duplicateCheck.bestMatch?.title, undefined);
+
+      // Coordinator-only incident AI routes block Reporter & Responder with 403
+      assert.equal(
+        (await repClient.request(`/api/ai/incidents/${incWithPhoto._id}/triage`, { method: 'POST', body: {} })).status,
+        403
+      );
+      assert.equal(
+        (await respClient.request(`/api/ai/incidents/${incWithPhoto._id}/priority-score`, { method: 'POST', body: {} })).status,
+        403
+      );
+      assert.equal(
+        (await repClient.request(`/api/ai/incidents/${incWithPhoto._id}/duplicate-check`, { method: 'POST', body: {} })).status,
+        403
+      );
+      assert.equal(
+        (await respClient.request('/api/ai/triage/preview', { method: 'POST', body: { title: 'Test fire', description: 'Smoke everywhere' } })).status,
+        403
+      );
+
+      // Coordinator runs AI triage, priority scoring, duplicate check, and vision analysis
+      const triageRes = await coordClient.request(`/api/ai/incidents/${incWithPhoto._id}/triage`, {
+        method: 'POST',
+        body: {},
+      });
+      assert.equal(triageRes.status, 200);
+      assert.equal(triageRes.body.data.triage.recommendedTeam, 'Fire');
+
+      const scoreRes = await coordClient.request(`/api/ai/incidents/${incWithPhoto._id}/priority-score`, {
+        method: 'POST',
+        body: {},
+      });
+      assert.equal(scoreRes.status, 200);
+      assert.equal(scoreRes.body.data.priorityScore.priority, 'Urgent');
+
+      const dupRes = await coordClient.request(`/api/ai/incidents/${incWithPhoto._id}/duplicate-check`, {
+        method: 'POST',
+        body: {},
+      });
+      assert.equal(dupRes.status, 200);
+
+      // Other reporter and unassigned responder cannot run vision analysis on Jane's incident
+      assert.equal(
+        (await otherRepClient.request(`/api/ai/incidents/${incWithPhoto._id}/vision-severity`, { method: 'POST', body: {} })).status,
+        403
+      );
+      assert.equal(
+        (await respClient.request(`/api/ai/incidents/${incWithPhoto._id}/vision-severity`, { method: 'POST', body: {} })).status,
+        403
+      );
+
+      // SSRF protection: imageUrl not on incident is rejected with 400
+      const ssrfAttempt = await repClient.request(`/api/ai/incidents/${incWithPhoto._id}/vision-severity`, {
+        method: 'POST',
+        body: { imageUrl: 'https://evil.example.com/internal-probe.png' },
+      });
+      assert.equal(ssrfAttempt.status, 400);
+
+      // Owner Reporter runs vision analysis cleanly using stored incident photograph
+      const ownerVision = await repClient.request(`/api/ai/incidents/${incWithPhoto._id}/vision-severity`, {
+        method: 'POST',
+        body: { imageIndex: 0 },
+      });
+      assert.equal(ownerVision.status, 200);
+      assert.equal(ownerVision.body.data.visionSeverity.severityLabel, 'Critical');
+
+      // Field-level sanitization: Reporter GET /api/incidents/:id hides Coordinator internal triage/priority/duplicate data
+      const repGetInc = await repClient.request(`/api/incidents/${incWithPhoto._id}`);
+      assert.equal(repGetInc.status, 200);
+      assert.equal(repGetInc.body.data.incident.aiInsights.triage, undefined);
+      assert.equal(repGetInc.body.data.incident.aiInsights.duplicateCheck, undefined);
+      assert.equal(repGetInc.body.data.incident.aiInsights.visionSeverity.severityLabel, 'Critical');
+    } finally {
+      app.locals.aiClient = undefined;
+    }
+  });
+
+  it('communicates with live Python FastAPI ai_service endpoints with shared secret verification', async () => {
+    const path = require('path');
+    const fs = require('fs');
+    const { spawn } = require('child_process');
+
+    const pyExe = path.resolve(__dirname, '..', '..', 'ai_service', '.venv', 'Scripts', 'python.exe');
+    if (!fs.existsSync(pyExe)) {
+      return;
+    }
+
+    const aiPort = 8019;
+    const testSecret = 'test-internal-ai-secret-123';
+    const aiDir = path.resolve(__dirname, '..', '..', 'ai_service');
+
+    let pyStderr = '';
+    const proc = spawn(pyExe, ['-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', String(aiPort)], {
+      cwd: aiDir,
+      env: { ...process.env, AI_SERVICE_SECRET: testSecret },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    proc.stderr.on('data', (chunk) => {
+      pyStderr += chunk.toString();
+    });
+
+    try {
+      const targetEnv = { AI_SERVICE_URL: `http://127.0.0.1:${aiPort}`, AI_SERVICE_SECRET: testSecret };
+      let healthy = false;
+      for (let i = 0; i < 60; i += 1) {
+        if (proc.exitCode !== null) break;
+        const h = await aiServiceClient.checkAiHealth(targetEnv);
+        if (h.online) {
+          healthy = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      assert.equal(healthy, true, `FastAPI ai_service failed to start cleanly: ${pyStderr}`);
+
+      // Direct call without shared secret is rejected with 401
+      const unauth = await fetch(`http://127.0.0.1:${aiPort}/priority/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ severity: 4, peopleAffected: 10, waitingMinutes: 30, hazardFlags: ['Fire'] }),
+      });
+      assert.equal(unauth.status, 401);
+
+      // Node aiService gateway calls Python /priority/ and /duplicate/ cleanly
+      const prio = await aiServiceClient.scorePriorityWithAi(
+        { severity: 4, peopleAffected: 40, waitingMinutes: 90, hazardFlags: ['Gas leak', 'Fire'] },
+        targetEnv
+      );
+      assert.equal(prio.success, true);
+      assert.equal(prio.priority, 'Urgent');
+
+      const dup = await aiServiceClient.detectDuplicateWithAi(
+        {
+          incident: {
+            title: 'Apartment Fire on 5th Ave',
+            description: 'Heavy smoke and flames reported from third floor apartment.',
+            category: 'Fire',
+            location: '350 5th Ave, Manhattan',
+          },
+          existingIncidents: [
+            {
+              incidentId: 'inc-existing-1',
+              title: 'Apartment Fire on 5th Ave',
+              description: 'Flames and smoke visible at third floor apartment building.',
+              category: 'Fire',
+              location: '350 5th Ave, Manhattan',
+            },
+          ],
+        },
+        targetEnv
+      );
+      assert.equal(dup.success, true);
+      assert.equal(dup.duplicateDetected, true);
+      assert.ok(dup.bestMatch.similarity >= 85);
+    } finally {
+      proc.kill();
     }
   });
 });

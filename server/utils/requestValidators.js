@@ -338,6 +338,85 @@ const validateUpdateAssignmentStatus = (req) => {
   return errors;
 };
 
+const validateAiChat = (req) => {
+  const errors = [];
+  if (!isNonEmptyString(req.body.message, { min: 2, max: 3000 })) {
+    errors.push('Message is required and must be between 2 and 3000 characters');
+  }
+  if (
+    req.body.category !== undefined &&
+    req.body.category !== null &&
+    req.body.category !== '' &&
+    !INCIDENT_CATEGORIES.includes(req.body.category)
+  ) {
+    errors.push(`Category must be one of: ${INCIDENT_CATEGORIES.join(', ')}`);
+  }
+  return errors;
+};
+
+const validateAiTriagePreview = (req) => {
+  const errors = [];
+  if (!isNonEmptyString(req.body.title, { min: 3, max: 200 })) {
+    errors.push('Title must be between 3 and 200 characters');
+  }
+  if (!isNonEmptyString(req.body.description, { min: 5, max: 5000 })) {
+    errors.push('Description must be between 5 and 5000 characters');
+  }
+  if (
+    req.body.category !== undefined &&
+    req.body.category !== null &&
+    req.body.category !== '' &&
+    !INCIDENT_CATEGORIES.includes(req.body.category)
+  ) {
+    errors.push(`Category must be one of: ${INCIDENT_CATEGORIES.join(', ')}`);
+  }
+  return errors;
+};
+
+const validateAiPriorityInput = (req) => {
+  const errors = [];
+  const { severity, peopleAffected, waitingMinutes, hazardFlags } = req.body;
+  if (severity !== undefined) {
+    const num = Number(severity);
+    if (!Number.isInteger(num) || num < 1 || num > 4) {
+      errors.push('severity must be an integer between 1 and 4');
+    }
+  }
+  if (peopleAffected !== undefined) {
+    const num = Number(peopleAffected);
+    if (!Number.isInteger(num) || num < 0 || num > 100000) {
+      errors.push('peopleAffected must be a non-negative integer');
+    }
+  }
+  if (waitingMinutes !== undefined) {
+    const num = Number(waitingMinutes);
+    if (!Number.isFinite(num) || num < 0 || num > 525600) {
+      errors.push('waitingMinutes must be a non-negative number');
+    }
+  }
+  if (
+    hazardFlags !== undefined &&
+    (!Array.isArray(hazardFlags) || hazardFlags.some((h) => typeof h !== 'string'))
+  ) {
+    errors.push('hazardFlags must be an array of strings');
+  }
+  return errors;
+};
+
+const validateAiVisionSeverity = (req) => {
+  const errors = [];
+  if (req.body.imageIndex !== undefined) {
+    const idx = Number(req.body.imageIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx > 10) {
+      errors.push('imageIndex must be a non-negative integer');
+    }
+  }
+  if (req.body.imageUrl !== undefined && typeof req.body.imageUrl !== 'string') {
+    errors.push('imageUrl must be a string');
+  }
+  return errors;
+};
+
 module.exports = {
   validateLocalLogin,
   validateRegisterReporter,
@@ -356,5 +435,9 @@ module.exports = {
   validateUpdateTeamStatus,
   validateCreateAssignment,
   validateUpdateAssignmentStatus,
+  validateAiChat,
+  validateAiTriagePreview,
+  validateAiPriorityInput,
+  validateAiVisionSeverity,
 };
 

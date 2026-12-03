@@ -57,6 +57,9 @@ const getEnv = () => {
       ? mapboxPublicToken
       : '';
 
+  const aiServiceUrl = (process.env.AI_SERVICE_URL || 'http://127.0.0.1:8001').trim().replace(/\/+$/, '');
+  const aiServiceSecret = (process.env.AI_SERVICE_SECRET || '').trim();
+
   return {
     NODE_ENV: nodeEnv,
     IS_PRODUCTION: nodeEnv === 'production',
@@ -80,6 +83,8 @@ const getEnv = () => {
       !isPlaceholderCred(cloudinaryApiSecret),
     MAPBOX_PUBLIC_TOKEN: safeMapboxPublicToken,
     IS_MAPBOX_CONFIGURED: Boolean(safeMapboxPublicToken),
+    AI_SERVICE_URL: aiServiceUrl,
+    AI_SERVICE_SECRET: isPlaceholderCred(aiServiceSecret) ? '' : aiServiceSecret,
   };
 };
 

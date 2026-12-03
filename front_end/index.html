@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="/styles_opsny.css" />
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
   <!-- Severe Incident Alert Banner (driven strictly by real Critical/Urgent unresolved incidents) -->
   <div id="severe-flash-banner" class="severe-flash-banner hidden" role="alert" aria-live="assertive">
     <div class="container severe-flash-inner">
@@ -56,6 +57,7 @@
         <a href="/reporter/track" data-route-link="tracker" id="nav-tracker-link" class="nav-link">Live Tracker</a>
         <a href="/coordinator/teams" data-route-link="teams" id="nav-teams-link" class="nav-link hidden">Response Teams</a>
         <a href="/reporter/dashboard" data-route-link="workspace" id="nav-workspace-link" class="nav-link">Workspace</a>
+        <a href="/reporter/assistant" data-route-link="assistant" id="nav-assistant-link" class="nav-link">AI Assistant</a>
         <a href="/#analytics-section" data-route-link="analytics" class="nav-link">Analytics</a>
       </nav>
 
@@ -138,7 +140,7 @@
     </div>
   </header>
 
-  <main>
+  <main id="main-content" tabindex="-1">
     <!-- Role/Route Access Denied Notice Banner -->
     <div id="access-denied-banner" class="access-denied-banner hidden" role="alert">
       <div class="container access-denied-inner">
@@ -193,6 +195,9 @@
             <a href="#tracker-section" class="btn btn-outline-white btn-lg">
               Track Live Response
             </a>
+            <button id="hero-ai-chat-btn" type="button" class="btn btn-glass btn-lg">
+              AI Safety Chat
+            </button>
             <button id="hero-auth-btn" type="button" class="btn btn-glass btn-lg">
               Sign In / Register
             </button>
@@ -451,6 +456,9 @@
               <div class="unit-quick-actions" id="tracker-role-actions"></div>
             </div>
 
+            <!-- Saved AI Incident Insights Summary (role-scoped) -->
+            <div id="track-ai-summary" class="ai-insights-box hidden" aria-live="polite"></div>
+
             <!-- Incident Photographs Strip -->
             <div id="track-photos-wrap" class="track-photos-wrap hidden">
               <div class="timeline-header">
@@ -549,20 +557,23 @@
           </div>
 
           <div class="role-tabs" role="tablist" aria-label="Switch role workspace">
-            <button type="button" class="role-tab active" data-workspace-role="Reporter">
+            <button type="button" role="tab" aria-selected="true" aria-controls="desk-Reporter" class="role-tab active" data-workspace-role="Reporter">
               Reporter Desk
             </button>
-            <button type="button" class="role-tab" data-workspace-role="Coordinator">
+            <button type="button" role="tab" aria-selected="false" aria-controls="desk-Coordinator" class="role-tab" data-workspace-role="Coordinator">
               Coordinator Desk
             </button>
-            <button type="button" class="role-tab" data-workspace-role="Responder">
+            <button type="button" role="tab" aria-selected="false" aria-controls="desk-Responder" class="role-tab" data-workspace-role="Responder">
               Responder Desk
             </button>
-            <button type="button" class="role-tab hidden" id="tab-profile-desk" data-workspace-role="Profile">
+            <button type="button" role="tab" aria-selected="false" aria-controls="desk-Profile" class="role-tab hidden" id="tab-profile-desk" data-workspace-role="Profile">
               My Profile &amp; Security
             </button>
-            <button type="button" class="role-tab hidden" id="tab-notifications-desk" data-workspace-role="Notifications">
+            <button type="button" role="tab" aria-selected="false" aria-controls="desk-Notifications" class="role-tab hidden" id="tab-notifications-desk" data-workspace-role="Notifications">
               Notifications
+            </button>
+            <button type="button" role="tab" aria-selected="false" aria-controls="desk-Assistant" class="role-tab hidden" id="tab-assistant-desk" data-workspace-role="Assistant">
+              AI Safety Assistant
             </button>
           </div>
         </div>
@@ -703,19 +714,38 @@
 
               <!-- Incident Photograph Upload (Multer + Cloudinary) -->
               <div class="form-group">
-                <label for="inc-images">Incident Photographs (optional • JPEG, PNG, WebP • max 5 files, 5MB each)</label>
+                <label id="inc-images-label" for="inc-images">Incident Photographs (optional • JPEG, PNG, WebP • max 5 files, 5MB each)</label>
                 <div class="photo-upload-box">
-                  <input
-                    id="inc-images"
-                    name="images"
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    multiple
-                  />
+                  <div class="photo-upload-row">
+                    <input
+                      id="inc-images"
+                      name="images"
+                      type="file"
+                      class="sr-only"
+                      accept="image/jpeg,image/png,image/webp"
+                      multiple
+                    />
+                    <label id="inc-images-trigger" for="inc-images" class="btn btn-ghost btn-sm photo-picker-btn">
+                      + Choose Photographs
+                    </label>
+                    <span id="inc-selected-count" class="photo-selection-status" aria-live="polite">
+                      No photographs selected
+                    </span>
+                    <button id="inc-clear-photos-btn" type="button" class="btn btn-danger-outline btn-xs hidden">
+                      Clear All
+                    </button>
+                  </div>
                   <span id="inc-upload-note" class="mono-small"></span>
                 </div>
                 <div id="inc-image-previews" class="upload-preview-grid hidden"></div>
               </div>
+
+              <div class="ai-preview-actions">
+                <button type="button" id="ai-preview-draft-btn" class="btn btn-ghost btn-sm">
+                  AI Analyze Draft &amp; Check Duplicates
+                </button>
+              </div>
+              <div id="reporter-ai-preview-box" class="ai-insights-box hidden" aria-live="polite"></div>
 
               <button type="submit" id="submit-incident-btn" class="btn btn-danger btn-full">
                 Submit Emergency Incident
@@ -1242,6 +1272,62 @@
             <div id="notif-desk-list" class="notif-desk-list"></div>
           </div>
         </div>
+
+        <!-- 6. AI Emergency Safety & Operations Assistant -->
+        <div id="desk-Assistant" class="desk-panel">
+          <div class="card ai-chat-card">
+            <div class="card-head">
+              <div>
+                <h3>AI Emergency Safety &amp; Operations Assistant</h3>
+                <p class="muted-text">
+                  Immediate safety guidance powered by Groq AI. Conversation history is private to your account.
+                </p>
+              </div>
+              <div class="action-stack">
+                <span id="ai-service-status-pill" class="pill-info">AI Checking...</span>
+                <button id="ai-chat-clear-btn" type="button" class="btn btn-danger-outline btn-xs">
+                  Clear History
+                </button>
+              </div>
+            </div>
+
+            <div id="ai-chat-error" class="form-error-box hidden" aria-live="polite"></div>
+            <div class="ai-quick-prompts" role="group" aria-label="Quick emergency safety questions">
+              <button type="button" class="ai-quick-chip" data-ai-quick="There is heavy smoke and fire in my building. What should I do right now?" data-ai-category="Fire">Fire &amp; Smoke</button>
+              <button type="button" class="ai-quick-chip" data-ai-quick="I smell a strong gas leak near a building entrance. What immediate steps keep people safe?" data-ai-category="Hazmat">Gas Leak</button>
+              <button type="button" class="ai-quick-chip" data-ai-quick="Someone near me is injured and bleeding while waiting for EMS. How should bystanders help safely?" data-ai-category="Medical">Medical Help</button>
+              <button type="button" class="ai-quick-chip" data-ai-quick="Flash flooding is rising quickly on our street. What safety actions should we take?" data-ai-category="Natural Disaster">Flood Safety</button>
+            </div>
+            <div id="ai-chat-history" class="ai-chat-history" aria-live="polite"></div>
+
+            <form id="ai-chat-form" class="ai-chat-form">
+              <div class="ai-chat-inputs">
+                <select id="ai-chat-category" class="inline-select" aria-label="Emergency category (optional)">
+                  <option value="">General Emergency</option>
+                  <option value="Fire">Fire</option>
+                  <option value="Medical">Medical</option>
+                  <option value="Crime">Crime</option>
+                  <option value="Traffic">Traffic</option>
+                  <option value="Natural Disaster">Natural Disaster</option>
+                  <option value="Infrastructure">Infrastructure</option>
+                  <option value="Hazmat">Hazmat</option>
+                  <option value="Other">Other</option>
+                </select>
+                <input
+                  id="ai-chat-input"
+                  type="text"
+                  required
+                  minlength="2"
+                  maxlength="3000"
+                  placeholder="Describe the situation for immediate safety guidance..."
+                />
+                <button id="ai-chat-submit" type="submit" class="btn btn-primary btn-sm">
+                  Ask AI
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1518,6 +1604,95 @@
       <div id="ops-modal-body"></div>
     </div>
   </dialog>
+
+  <!-- Floating AI Emergency Safety Chat Box -->
+  <button
+    id="ai-chat-fab"
+    type="button"
+    class="ai-chat-fab"
+    aria-expanded="false"
+    aria-controls="ai-chat-drawer"
+    aria-label="Open AI Emergency Safety Chat"
+  >
+    <span class="pulse-green" aria-hidden="true"></span>
+    <span>AI Safety Chat</span>
+  </button>
+
+  <section
+    id="ai-chat-drawer"
+    class="ai-chat-drawer hidden"
+    role="dialog"
+    aria-modal="false"
+    aria-labelledby="ai-drawer-title"
+    tabindex="-1"
+  >
+    <div class="ai-drawer-head">
+      <div>
+        <span class="mono-tag">OSNY AI // GROQ LIVE</span>
+        <h2 id="ai-drawer-title">AI Safety Chat Box</h2>
+      </div>
+      <div class="action-stack">
+        <span id="ai-drawer-status-pill" class="pill-info">Checking...</span>
+        <button id="ai-drawer-close-btn" type="button" class="modal-close ai-drawer-close" aria-label="Close AI chat box">&times;</button>
+      </div>
+    </div>
+
+    <div id="ai-drawer-guest" class="ai-drawer-guest hidden">
+        <p>
+          <strong>Instant AI Safety Guidance for Citizens</strong> — Powered by Groq AI:
+        </p>
+        <ul>
+          <li>Real-time emergency safety instructions (fire, gas, medical, floods)</li>
+          <li>Smart incident draft triage &amp; duplicate warning before submitting</li>
+          <li>Private chat history saved to your Reporter account</li>
+        </ul>
+        <button type="button" class="btn btn-primary btn-full" data-open-auth="Reporter">
+          Sign In as Reporter to Chat
+        </button>
+    </div>
+
+    <div id="ai-drawer-authed" class="ai-drawer-body hidden">
+      <div class="ai-quick-prompts" role="group" aria-label="Quick safety prompts">
+        <button type="button" class="ai-quick-chip" data-ai-quick="There is heavy smoke and fire in my building. What should I do right now?" data-ai-category="Fire">Fire</button>
+        <button type="button" class="ai-quick-chip" data-ai-quick="I smell a strong gas leak near a building entrance. What immediate steps keep people safe?" data-ai-category="Hazmat">Gas Leak</button>
+        <button type="button" class="ai-quick-chip" data-ai-quick="Someone near me is injured and bleeding while waiting for EMS. How should bystanders help safely?" data-ai-category="Medical">Medical</button>
+        <button type="button" class="ai-quick-chip" data-ai-quick="Flash flooding is rising quickly on our street. What safety actions should we take?" data-ai-category="Natural Disaster">Flood</button>
+      </div>
+
+      <div id="ai-drawer-error" class="form-error-box hidden" aria-live="polite"></div>
+      <div id="ai-drawer-history" class="ai-chat-history ai-drawer-history" aria-live="polite"></div>
+
+      <form id="ai-drawer-form" class="ai-drawer-form">
+        <div class="ai-drawer-controls">
+          <select id="ai-drawer-category" class="inline-select" aria-label="Emergency category">
+            <option value="">General Emergency</option>
+            <option value="Fire">Fire</option>
+            <option value="Medical">Medical</option>
+            <option value="Crime">Crime</option>
+            <option value="Traffic">Traffic</option>
+            <option value="Natural Disaster">Natural Disaster</option>
+            <option value="Infrastructure">Infrastructure</option>
+            <option value="Hazmat">Hazmat</option>
+            <option value="Other">Other</option>
+          </select>
+          <button id="ai-drawer-full-btn" type="button" class="btn btn-ghost btn-xs">Full View</button>
+          <button id="ai-drawer-clear-btn" type="button" class="btn btn-danger-outline btn-xs">Clear</button>
+        </div>
+        <div class="ai-drawer-input-row">
+          <label for="ai-drawer-input" class="sr-only">Emergency question for AI</label>
+          <input
+            id="ai-drawer-input"
+            type="text"
+            required
+            minlength="2"
+            maxlength="3000"
+            placeholder="Ask AI for immediate safety steps..."
+          />
+          <button id="ai-drawer-submit" type="submit" class="btn btn-primary btn-sm">Send</button>
+        </div>
+      </form>
+    </div>
+  </section>
 
   <script src="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js"></script>
   <script src="/socket.io/socket.io.js"></script>

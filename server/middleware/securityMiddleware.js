@@ -76,6 +76,17 @@ const createApiRateLimiter = (env, { max, windowMs = 15 * 60 * 1000 } = {}) =>
     },
   });
 
+const createAiRateLimiter = (env, { max, windowMs = 15 * 60 * 1000 } = {}) =>
+  rateLimit({
+    windowMs,
+    max: max ?? (env.NODE_ENV === 'test' ? 500 : 60),
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, _res, next) => {
+      next(new AppError('AI request rate limit reached. Please wait a moment and try again.', 429));
+    },
+  });
+
 const setCsrfCookie = (res, token, env) => {
   res.cookie(CSRF_COOKIE_NAME, token, {
     httpOnly: false,
@@ -155,6 +166,7 @@ module.exports = {
   createHelmetMiddleware,
   createAuthRateLimiter,
   createApiRateLimiter,
+  createAiRateLimiter,
   issueCsrfToken,
   clearCsrfCookie,
   verifyCsrfProtection,

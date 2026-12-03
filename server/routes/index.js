@@ -1,5 +1,6 @@
 const express = require('express');
 const { createAuthRouter } = require('./authRoutes');
+const { createAiRouter } = require('./aiRoutes');
 const userRoutes = require('./userRoutes');
 const incidentRoutes = require('./incidentRoutes');
 const teamRoutes = require('./teamRoutes');
@@ -50,6 +51,7 @@ const createApiRouter = (env, options = {}) => {
   });
 
   router.use('/auth', createAuthRouter(env, options));
+  router.use('/ai', createAiRouter(env, options));
   router.use('/users', userRoutes);
   router.use('/incidents', incidentRoutes);
   router.use('/teams', teamRoutes);
