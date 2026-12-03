@@ -7,3 +7,4 @@ pydantic
 httpx
 python-multipart
 Pillow
+rapidfuzz

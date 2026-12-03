@@ -79,7 +79,7 @@ def analyze_incident_image(
             }
         ],
         temperature=0.2,
-        max_completion_tokens=500,
+        max_completion_tokens=900,
         response_format={"type": "json_object"}
     )
 
@@ -88,10 +88,11 @@ def analyze_incident_image(
     if not raw_result:
         raise ValueError("Vision model returned an empty response")
 
+    raw_result = re.sub(r"<think>[\s\S]*?</think>", "", raw_result.strip(), flags=re.IGNORECASE).strip()
     raw_result = re.sub(
         r"^```(?:json)?\s*|\s*```$",
         "",
-        raw_result.strip()
+        raw_result
     )
 
     result = json.loads(raw_result)

@@ -74,6 +74,9 @@ const createSpaRouteGuard = (indexHtmlPath) => (req, res, next) => {
     if (user.role !== requiredRole) {
       return res.redirect(`${getDefaultDashboardPath(user.role)}?denied=1`);
     }
+    if (!isKnownSpaRoute(pathname)) {
+      return res.status(404).sendFile(indexHtmlPath);
+    }
     return res.sendFile(indexHtmlPath);
   }
 

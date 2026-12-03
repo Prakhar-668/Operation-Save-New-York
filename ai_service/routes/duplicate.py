@@ -12,8 +12,8 @@ router = APIRouter(
 
 
 class IncidentData(BaseModel):
-    title: str
-    description: str
+    title: str = ""
+    description: str = ""
     category: Optional[str] = None
     location: Optional[str] = None
     incidentId: Optional[str] = None

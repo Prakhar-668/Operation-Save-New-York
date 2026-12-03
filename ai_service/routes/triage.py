@@ -53,14 +53,39 @@ Required JSON format:
 """
 
 
+ALLOWED_TYPES = {
+    "Fire",
+    "Medical",
+    "Crime",
+    "Traffic",
+    "Natural Disaster",
+    "Infrastructure",
+    "Hazmat",
+    "Other",
+}
+ALLOWED_TEAMS = {
+    "Fire",
+    "Medical",
+    "Police",
+    "Rescue",
+    "Hazmat",
+    "Utility",
+    "General",
+}
+
+
 def extract_json(text: str) -> dict:
-    text = text.strip()
+    cleaned = text.strip()
+    # Strip <think>...</think> blocks emitted by reasoning models before JSON extraction
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
 
-    # Remove Markdown code fences if the model adds them.
-    text = re.sub(r"^```(?:json)?\s*", "", text)
-    text = re.sub(r"\s*```$", "", text)
+    match = re.search(r"\{[\s\S]*\}", cleaned)
+    if match:
+        cleaned = match.group(0)
 
-    return json.loads(text)
+    return json.loads(cleaned)
 
 
 @router.post("/", response_model=TriageResponse)
@@ -89,14 +114,23 @@ Analyze this incident and return the required JSON assessment.
 
         data = extract_json(result)
 
+        raw_type = str(data.get("type", "Other")).strip()
+        inc_type = raw_type if raw_type in ALLOWED_TYPES else "Other"
+        raw_team = str(data.get("recommendedTeam", "General")).strip()
+        rec_team = raw_team if raw_team in ALLOWED_TEAMS else "General"
+        severity = max(1, min(4, int(data["severity"])))
+        hazards = data.get("hazardFlags", [])
+        if not isinstance(hazards, list):
+            hazards = []
+
         # Validate and normalize the model output.
         return TriageResponse(
-            type=data["type"],
-            severity=int(data["severity"]),
-            peopleAffected=max(0, int(data["peopleAffected"])),
-            recommendedTeam=data["recommendedTeam"],
-            hazardFlags=data.get("hazardFlags", []),
-            reason=data["reason"]
+            type=inc_type,
+            severity=severity,
+            peopleAffected=max(0, int(data.get("peopleAffected", 0))),
+            recommendedTeam=rec_team,
+            hazardFlags=[str(h).strip() for h in hazards if str(h).strip()][:10],
+            reason=str(data.get("reason", "AI triage completed.")).strip()
         )
 
     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:

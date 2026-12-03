@@ -81,6 +81,11 @@
     notifSeeded: false,
     notifPanelOpen: false,
 
+    aiChatMessages: [],
+    aiHealth: { online: false, groqConfigured: false },
+    aiDraftPreview: null,
+    aiDrawerOpen: false,
+
     selectedFiles: [],
     activeRoute: null,
 
@@ -526,9 +531,37 @@
       }
 
       tasks.push(apiRequest('/api/notifications?limit=30').catch(() => null));
+      tasks.push(apiRequest('/api/ai/health').catch(() => null));
+      if (role === 'Reporter') {
+        tasks.push(apiRequest('/api/ai/chat/history').catch(() => null));
+      } else {
+        tasks.push(Promise.resolve(null));
+      }
 
-      const [incRes, overviewRes, teamsRes, allTeamsRes, assignRes, usersRes, respondersRes, notifRes] =
-        await Promise.all(tasks);
+      const [
+        incRes,
+        overviewRes,
+        teamsRes,
+        allTeamsRes,
+        assignRes,
+        usersRes,
+        respondersRes,
+        notifRes,
+        aiHealthRes,
+        aiChatRes,
+      ] = await Promise.all(tasks);
+
+      if (aiHealthRes?.data) {
+        state.aiHealth = {
+          online: Boolean(aiHealthRes.data.online),
+          groqConfigured: Boolean(aiHealthRes.data.groqConfigured),
+        };
+      }
+      if (Array.isArray(aiChatRes?.data?.messages)) {
+        state.aiChatMessages = aiChatRes.data.messages;
+      } else if (role !== 'Reporter') {
+        state.aiChatMessages = [];
+      }
 
       state.incidents = incRes?.data?.incidents || [];
       state.incidentsMeta = incRes?.meta || { page: 1, limit: 20, total: state.incidents.length, totalPages: 1 };
@@ -619,6 +652,8 @@
     state.knownNotificationIds.clear();
     state.notifSeeded = false;
     state.notifPanelOpen = false;
+    state.aiChatMessages = [];
+    state.aiDraftPreview = null;
     state.activeRoute = null;
     resetAllFilters();
     stopPolling();
@@ -823,19 +858,38 @@
     }
   }
 
+  function isAiChatAllowedForCurrentUser() {
+    return !state.currentUser || state.currentUser.role === 'Reporter';
+  }
+
   function renderAuthHeader() {
     const heroAuthBtn = $('#hero-auth-btn');
     const navTeamsLink = $('#nav-teams-link');
     const canViewTeams =
       state.currentUser && ['Coordinator', 'Responder'].includes(state.currentUser.role);
+    const canUseChat = isAiChatAllowedForCurrentUser();
+    const isReporter = state.currentUser?.role === 'Reporter';
       if (navTeamsLink) {
         navTeamsLink.classList.toggle('hidden', !canViewTeams);
         navTeamsLink.href = state.currentUser?.role === 'Coordinator' ? '/coordinator/teams' : '/responder/team';
       }
       const navTrackerLink = $('#nav-tracker-link');
       const navWorkspaceLink = $('#nav-workspace-link');
+      const navAssistantLink = $('#nav-assistant-link');
+      if (navAssistantLink) {
+        navAssistantLink.classList.toggle('hidden', !canUseChat);
+      }
+      $('#hero-ai-chat-btn')?.classList.toggle('hidden', !canUseChat);
+      $('#ai-chat-fab')?.classList.toggle('hidden', !canUseChat);
+      if (!canUseChat && state.aiDrawerOpen) {
+        state.aiDrawerOpen = false;
+        $('#ai-chat-drawer')?.classList.add('hidden');
+        $('#ai-chat-fab')?.setAttribute('aria-expanded', 'false');
+      }
+
       if (state.currentUser) {
         if (navWorkspaceLink) navWorkspaceLink.href = getDefaultDashboardPath(state.currentUser.role);
+        if (navAssistantLink) navAssistantLink.href = isReporter ? '/reporter/assistant' : '#';
         if (navTrackerLink) {
           navTrackerLink.href =
             state.currentUser.role === 'Reporter'
@@ -844,6 +898,7 @@
         }
       } else {
         if (navWorkspaceLink) navWorkspaceLink.href = '/login';
+        if (navAssistantLink) navAssistantLink.href = '/login?redirect=%2Freporter%2Fassistant';
         if (navTrackerLink) navTrackerLink.href = '/#tracker-section';
       }
 
@@ -859,6 +914,7 @@
         pill.className = `role-pill role-${state.currentUser.role}`;
         $('#tab-profile-desk').classList.remove('hidden');
         $('#tab-notifications-desk')?.classList.remove('hidden');
+        $('#tab-assistant-desk')?.classList.toggle('hidden', !isReporter);
         if (heroAuthBtn) {
           heroAuthBtn.textContent = `Open ${state.currentUser.role} Desk`;
         }
@@ -867,6 +923,7 @@
         $('#auth-logged-in').classList.add('hidden');
         $('#tab-profile-desk').classList.add('hidden');
         $('#tab-notifications-desk')?.classList.add('hidden');
+        $('#tab-assistant-desk')?.classList.add('hidden');
         const syncLabel = $('#last-sync-label');
         if (syncLabel) syncLabel.textContent = '';
         if (heroAuthBtn) {
@@ -964,6 +1021,11 @@
       if (photosWrap) photosWrap.classList.add('hidden');
       if (photosGrid) photosGrid.innerHTML = '';
       if (photosCount) photosCount.textContent = '0 photos';
+      const aiSummaryEl = $('#track-ai-summary');
+      if (aiSummaryEl) {
+        aiSummaryEl.classList.add('hidden');
+        aiSummaryEl.innerHTML = '';
+      }
       if (repSummary) repSummary.textContent = 'None selected';
       return;
     }
@@ -1151,6 +1213,59 @@
       'beforeend',
       `<button type="button" class="btn btn-ghost btn-xs" data-view-inc-detail="${escapeHtml(inc._id)}">Full Details</button>`
     );
+
+    const aiSummaryEl = $('#track-ai-summary');
+    if (aiSummaryEl) {
+      const ai = inc.aiInsights || {};
+      const blocks = [];
+      if ((role === 'Coordinator' || role === 'Responder') && ai.triage) {
+        blocks.push(
+          `<span class="ai-insight-card"><strong>AI Triage:</strong> ${escapeHtml(ai.triage.type || '--')} • Sev ${escapeHtml(
+            String(ai.triage.severity ?? '--')
+          )} • Team ${escapeHtml(ai.triage.recommendedTeam || '--')}</span>`
+        );
+      }
+      if ((role === 'Coordinator' || role === 'Responder') && ai.priorityScore) {
+        blocks.push(
+          `<span class="ai-insight-card"><strong>Priority Score:</strong> ${escapeHtml(
+            String(ai.priorityScore.score ?? '--')
+          )} (${escapeHtml(ai.priorityScore.priority || '--')})</span>`
+        );
+      }
+      if (ai.visionSeverity) {
+        blocks.push(
+          `<span class="ai-insight-card"><strong>Vision Check:</strong> ${escapeHtml(
+            ai.visionSeverity.severityLabel || '--'
+          )} (${Math.round((Number(ai.visionSeverity.confidence) || 0) * 100)}% conf.)</span>`
+        );
+      }
+      if (role === 'Coordinator' && ai.duplicateCheck) {
+        blocks.push(
+          `<span class="ai-insight-card"><strong>Duplicates:</strong> ${escapeHtml(
+            ai.duplicateCheck.status || 'Checked'
+          )}</span>`
+        );
+      }
+
+      if (blocks.length > 0 || role === 'Coordinator') {
+        aiSummaryEl.classList.remove('hidden');
+        const bodyHtml =
+          blocks.length > 0
+            ? `<div class="ai-insights-grid">${blocks.join('')}</div>`
+            : `<p class="muted-text" style="margin:0">No AI copilot analysis saved yet. Open details to run Triage, Priority Score, Duplicate Check, or Photo Vision.</p>`;
+        const ctaLabel = role === 'Coordinator' ? 'Open AI Copilot' : 'Inspect AI Details';
+        aiSummaryEl.innerHTML = `
+          <div class="timeline-header" style="margin-bottom:0.45rem">
+            <h4 style="margin:0">AI Incident Intelligence</h4>
+            <button type="button" class="btn btn-primary btn-xs" data-view-inc-detail="${escapeHtml(inc._id)}">${ctaLabel}</button>
+          </div>
+          ${bodyHtml}
+        `;
+      } else {
+        aiSummaryEl.classList.add('hidden');
+        aiSummaryEl.innerHTML = '';
+      }
+    }
   }
 
   function getIncidentMarkerColor(inc) {
@@ -1734,9 +1849,33 @@
 
   function renderSelectedPhotoPreviews() {
     const grid = $('#inc-image-previews');
+    const statusEl = $('#inc-selected-count');
+    const triggerEl = $('#inc-images-trigger');
+    const clearBtn = $('#inc-clear-photos-btn');
+    const count = state.selectedFiles.length;
+
+    if (statusEl) {
+      if (count === 0) {
+        statusEl.textContent = 'No photographs selected';
+        statusEl.classList.remove('has-files');
+      } else if (count === 1) {
+        statusEl.textContent = `1 photograph selected: ${state.selectedFiles[0].file.name}`;
+        statusEl.classList.add('has-files');
+      } else {
+        statusEl.textContent = `${count} photographs selected (${MAX_IMAGE_COUNT - count} remaining)`;
+        statusEl.classList.add('has-files');
+      }
+    }
+    if (triggerEl) {
+      triggerEl.textContent = count > 0 ? '+ Add More Photographs' : '+ Choose Photographs';
+    }
+    if (clearBtn) {
+      clearBtn.classList.toggle('hidden', count === 0);
+    }
+
     if (!grid) return;
 
-    if (state.selectedFiles.length === 0) {
+    if (count === 0) {
       grid.classList.add('hidden');
       grid.innerHTML = '';
       return;
@@ -1887,6 +2026,7 @@
         )} &bull; Severity: ${escapeHtml(inc.severity)}</div>
             <div class="action-stack">
               <button type="button" class="btn btn-ghost btn-xs" data-select-incident="${escapeHtml(inc._id)}">Track</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-view-inc-detail="${escapeHtml(inc._id)}">Details / AI</button>
               ${
                 canEditOrDelete
                   ? `<button type="button" class="btn btn-ghost btn-xs" data-edit-inc="${escapeHtml(
@@ -1923,7 +2063,10 @@
       tbody.innerHTML = state.incidents
         .map((inc) => {
           const teamName = inc.assignedTeam?.name || 'Unassigned';
-          const btns = [`<button type="button" class="btn btn-ghost btn-xs" data-select-incident="${escapeHtml(inc._id)}">Track</button>`];
+          const btns = [
+            `<button type="button" class="btn btn-ghost btn-xs" data-select-incident="${escapeHtml(inc._id)}">Track</button>`,
+            `<button type="button" class="btn btn-ghost btn-xs" data-view-inc-detail="${escapeHtml(inc._id)}">Details / AI</button>`,
+          ];
 
           if (inc.status === 'Reported') {
             btns.push(`<button type="button" class="btn btn-primary btn-xs" data-review-inc="${escapeHtml(inc._id)}">Review</button>`);
@@ -2365,21 +2508,33 @@
 
   function renderWorkspaceTabs() {
     const currentRole = state.currentUser?.role || null;
-    const utilityTab = state.workspaceRole === 'Profile' || state.workspaceRole === 'Notifications';
+    if (currentRole && currentRole !== 'Reporter' && state.workspaceRole === 'Assistant') {
+      state.workspaceRole = currentRole;
+    }
+    const utilityTab =
+      state.workspaceRole === 'Profile' ||
+      state.workspaceRole === 'Notifications' ||
+      (state.workspaceRole === 'Assistant' && (!currentRole || currentRole === 'Reporter'));
     if (currentRole && !utilityTab && state.workspaceRole !== currentRole) {
       state.workspaceRole = currentRole;
     }
 
     $$('.role-tab').forEach((btn) => {
       const tabRole = btn.dataset.workspaceRole;
-      const isUtility = tabRole === 'Profile' || tabRole === 'Notifications';
+      const isUtility =
+        tabRole === 'Profile' || tabRole === 'Notifications' || tabRole === 'Assistant';
       if (currentRole) {
-        const visible = tabRole === currentRole || isUtility;
+        const visible =
+          tabRole === currentRole ||
+          tabRole === 'Profile' ||
+          tabRole === 'Notifications' ||
+          (tabRole === 'Assistant' && currentRole === 'Reporter');
         btn.classList.toggle('hidden', !visible);
       } else {
         btn.classList.toggle('hidden', isUtility);
       }
       btn.classList.toggle('active', tabRole === state.workspaceRole);
+      btn.setAttribute('aria-selected', String(tabRole === state.workspaceRole));
     });
     $$('.desk-panel').forEach((panel) => {
       panel.classList.toggle('active', panel.id === `desk-${state.workspaceRole}`);
@@ -2548,7 +2703,178 @@
     renderCoordinatorDesk();
     renderResponderDesk();
     renderProfileDesk();
+    renderAiAssistantDesk();
     renderAnalytics();
+  }
+
+  function renderAiChatMessagesInto(historyEl) {
+    if (!historyEl) return;
+    if (!state.currentUser) {
+      historyEl.innerHTML = `<div class="empty-state-box">Sign in to use the AI Emergency Safety Assistant.</div>`;
+      return;
+    }
+
+    if (state.aiChatMessages.length === 0) {
+      historyEl.innerHTML = `
+        <div class="empty-state-box">
+          Ask for immediate safety instructions (fire evacuation, gas leak, medical emergency, hazards, or storm safety).
+          Your chat history stays private to your account.
+        </div>
+      `;
+      return;
+    }
+
+    historyEl.innerHTML = state.aiChatMessages
+      .map((msg) => {
+        const who = msg.sender === 'user' ? 'You' : 'OSNY AI Assistant';
+        const badge =
+          msg.sender === 'assistant' && msg.emergency
+            ? `<span class="priority-badge priority-Urgent">Safety Guidance</span>`
+            : msg.category
+            ? `<span>${escapeHtml(msg.category)}</span>`
+            : '';
+        return `
+          <div class="ai-chat-msg ${msg.sender === 'user' ? 'user' : 'assistant'}">
+            <div class="ai-chat-msg-meta">
+              <strong>${escapeHtml(who)}</strong>
+              <span>${badge} ${escapeHtml(formatDateTime(msg.createdAt))}</span>
+            </div>
+            <div>${escapeHtml(msg.content)}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    historyEl.scrollTop = historyEl.scrollHeight;
+  }
+
+  function applyAiStatusPill(pillEl) {
+    if (!pillEl) return;
+    if (!state.aiHealth.online) {
+      pillEl.textContent = 'AI Service Offline';
+      pillEl.className = 'priority-badge priority-High';
+    } else if (!state.aiHealth.groqConfigured) {
+      pillEl.textContent = 'Groq Key Pending';
+      pillEl.className = 'priority-badge priority-Medium';
+    } else {
+      pillEl.textContent = 'AI Ready';
+      pillEl.className = 'unit-status-chip status-Available';
+    }
+  }
+
+  function toggleAiDrawer(forceOpen) {
+    const drawer = $('#ai-chat-drawer');
+    const fab = $('#ai-chat-fab');
+    if (!drawer || !fab) return;
+    if (!isAiChatAllowedForCurrentUser()) {
+      state.aiDrawerOpen = false;
+      drawer.classList.add('hidden');
+      fab.classList.add('hidden');
+      fab.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !state.aiDrawerOpen;
+    state.aiDrawerOpen = nextOpen;
+    drawer.classList.toggle('hidden', !nextOpen);
+    fab.setAttribute('aria-expanded', String(nextOpen));
+    renderAiAssistantDesk();
+    if (nextOpen) {
+      const target = state.currentUser ? $('#ai-drawer-input') : drawer.querySelector('[data-open-auth]');
+      if (target) target.focus();
+      else drawer.focus();
+    }
+  }
+
+  function renderAiAssistantDesk() {
+    applyAiStatusPill($('#ai-service-status-pill'));
+    applyAiStatusPill($('#ai-drawer-status-pill'));
+
+    const isReporter = state.currentUser?.role === 'Reporter';
+    if (state.currentUser && !isReporter) {
+      $('#ai-drawer-guest')?.classList.add('hidden');
+      $('#ai-drawer-authed')?.classList.add('hidden');
+      return;
+    }
+
+    $('#ai-drawer-guest')?.classList.toggle('hidden', isReporter);
+    $('#ai-drawer-authed')?.classList.toggle('hidden', !isReporter);
+
+    renderAiChatMessagesInto($('#ai-chat-history'));
+    renderAiChatMessagesInto($('#ai-drawer-history'));
+
+    const hasMessages = isReporter && state.aiChatMessages.length > 0;
+    const clearBtn = $('#ai-chat-clear-btn');
+    const drawerClearBtn = $('#ai-drawer-clear-btn');
+    if (clearBtn) clearBtn.disabled = !hasMessages;
+    if (drawerClearBtn) drawerClearBtn.disabled = !hasMessages;
+  }
+
+  function renderReporterAiPreview() {
+    const box = $('#reporter-ai-preview-box');
+    if (!box) return;
+    const data = state.aiDraftPreview;
+    if (!data) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+
+    const triage = data.triage;
+    const dup = data.duplicateCheck;
+    const parts = [];
+
+    if (triage) {
+      const hazards = Array.isArray(triage.hazardFlags) && triage.hazardFlags.length
+        ? `<div class="ai-hazard-tags">${triage.hazardFlags
+            .map((h) => `<span class="ai-hazard-tag">${escapeHtml(h)}</span>`)
+            .join('')}</div>`
+        : '';
+      parts.push(`
+        <div>
+          <strong>AI Triage Suggestion:</strong>
+          Category: <strong>${escapeHtml(triage.type)}</strong> &bull;
+          Severity: <span class="priority-badge priority-${escapeHtml(triage.severityLabel)}">${escapeHtml(
+        triage.severityLabel
+      )}</span> &bull;
+          Team: ${escapeHtml(triage.recommendedTeam)}
+        </div>
+        <div class="muted-text">${escapeHtml(triage.reason)}</div>
+        ${hazards}
+        <div style="margin-top:0.35rem">
+          <button type="button" id="ai-apply-draft-suggestion" class="btn btn-primary btn-xs">
+            Apply Category &amp; Severity
+          </button>
+        </div>
+      `);
+    }
+
+    if (data.triageError) {
+      parts.push(
+        `<div class="muted-text"><strong>AI Triage Preview unavailable:</strong> ${escapeHtml(data.triageError)}</div>`
+      );
+    }
+
+    if (dup) {
+      const sim = dup.bestMatch?.similarity !== undefined ? ` (${dup.bestMatch.similarity}% similarity)` : '';
+      parts.push(`
+        <div>
+          <strong>Duplicate Screening:</strong> ${escapeHtml(dup.status || 'Checked')}${escapeHtml(sim)}
+        </div>
+      `);
+    }
+
+    box.innerHTML = parts.join('');
+    box.classList.remove('hidden');
+
+    $('#ai-apply-draft-suggestion')?.addEventListener('click', () => {
+      if (triage?.type && $('#inc-category')) $('#inc-category').value = triage.type;
+      if (triage?.severityLabel && $('#inc-severity')) $('#inc-severity').value = triage.severityLabel;
+      pushToast({
+        title: 'AI Suggestion Applied',
+        body: `Updated draft category to ${triage.type} and severity to ${triage.severityLabel}.`,
+        variant: 'success',
+      });
+    });
   }
 
   // =========================================================
@@ -2877,6 +3203,7 @@
   }
 
   function openAuthModal(role = 'Reporter', reporterMode = 'login') {
+    if (state.aiDrawerOpen) toggleAiDrawer(false);
     state.modalRole = ['Reporter', 'Coordinator', 'Responder'].includes(role) ? role : 'Reporter';
     state.reporterAuthMode = reporterMode === 'register' ? 'register' : 'login';
     showFormError('#auth-modal-error', null);
@@ -3308,6 +3635,114 @@
           : 'Not pinned';
 
       const role = state.currentUser?.role;
+      const imgsLen = imgs.length;
+      const aiControls = [];
+      if (role === 'Coordinator') {
+        aiControls.push(
+          `<button type="button" class="btn btn-ghost btn-xs" id="detail-ai-triage-btn">Run AI Triage</button>`,
+          `<button type="button" class="btn btn-ghost btn-xs" id="detail-ai-priority-btn">Calculate Priority Score</button>`,
+          `<button type="button" class="btn btn-ghost btn-xs" id="detail-ai-dup-btn">Check Duplicates</button>`
+        );
+      }
+      if (imgsLen > 0 && (role === 'Coordinator' || role === 'Reporter' || role === 'Responder')) {
+        aiControls.push(
+          `<button type="button" class="btn btn-ghost btn-xs" id="detail-ai-vision-btn">Analyze Photo Severity</button>`
+        );
+      }
+
+      const ai = inc.aiInsights || {};
+      const aiCards = [];
+      if (ai.triage && role !== 'Reporter') {
+        const hazards = Array.isArray(ai.triage.hazardFlags) && ai.triage.hazardFlags.length
+          ? `<div class="ai-hazard-tags">${ai.triage.hazardFlags
+              .map((h) => `<span class="ai-hazard-tag">${escapeHtml(h)}</span>`)
+              .join('')}</div>`
+          : '';
+        aiCards.push(`
+          <div class="ai-insight-card">
+            <h5>AI Triage Assessment</h5>
+            <div><strong>Type:</strong> ${escapeHtml(ai.triage.type)} &bull; <strong>Severity:</strong> ${escapeHtml(
+          ai.triage.severityLabel || ai.triage.severity
+        )} (${escapeHtml(ai.triage.severity)}/4)</div>
+            <div><strong>Est. People:</strong> ${escapeHtml(ai.triage.peopleAffected)} &bull; <strong>Team:</strong> ${escapeHtml(
+          ai.triage.recommendedTeam
+        )}</div>
+            <div class="muted-text" style="margin-top:0.25rem">${escapeHtml(ai.triage.reason)}</div>
+            ${hazards}
+          </div>
+        `);
+      }
+      if (ai.priorityScore && role !== 'Reporter') {
+        const b = ai.priorityScore.breakdown || {};
+        const canApplyPrio =
+          role === 'Coordinator' &&
+          ['Reviewed', 'Prioritised', 'Dispatched', 'In Progress'].includes(inc.status) &&
+          ai.priorityScore.priority;
+        aiCards.push(`
+          <div class="ai-insight-card">
+            <h5>Smart Priority Score</h5>
+            <div><strong>Score:</strong> ${escapeHtml(ai.priorityScore.score)} / 100 &bull; <span class="priority-badge priority-${escapeHtml(
+          ai.priorityScore.priority
+        )}">${escapeHtml(ai.priorityScore.priority)}</span></div>
+            <div class="muted-text">Severity ${escapeHtml(b.severity ?? '--')}% &bull; People ${escapeHtml(
+          b.peopleAffected ?? '--'
+        )}% &bull; Wait ${escapeHtml(b.waitingTime ?? '--')}% &bull; Hazards ${escapeHtml(b.hazards ?? '--')}%</div>
+            ${
+              canApplyPrio
+                ? `<button type="button" class="btn btn-primary btn-xs" id="detail-ai-apply-priority" style="margin-top:0.45rem">Apply "${escapeHtml(
+                    ai.priorityScore.priority
+                  )}" Priority</button>`
+                : ''
+            }
+          </div>
+        `);
+      }
+      if (ai.duplicateCheck && role === 'Coordinator') {
+        const matches = Array.isArray(ai.duplicateCheck.matches) ? ai.duplicateCheck.matches.slice(0, 3) : [];
+        const matchList = matches.length
+          ? `<ul style="margin:0.3rem 0 0 1rem">${matches
+              .map((m) => `<li>${escapeHtml(m.title)} (${escapeHtml(m.similarity)}%)</li>`)
+              .join('')}</ul>`
+          : '';
+        aiCards.push(`
+          <div class="ai-insight-card">
+            <h5>Duplicate Detection</h5>
+            <div><strong>Status:</strong> ${escapeHtml(ai.duplicateCheck.status)}</div>
+            ${matchList}
+          </div>
+        `);
+      }
+      if (ai.visionSeverity) {
+        const vHaz = Array.isArray(ai.visionSeverity.hazardFlags) && ai.visionSeverity.hazardFlags.length
+          ? `<div class="ai-hazard-tags">${ai.visionSeverity.hazardFlags
+              .map((h) => `<span class="ai-hazard-tag">${escapeHtml(h)}</span>`)
+              .join('')}</div>`
+          : '';
+        aiCards.push(`
+          <div class="ai-insight-card">
+            <h5>Vision Photo Severity</h5>
+            <div><strong>Severity:</strong> ${escapeHtml(ai.visionSeverity.severityLabel)} (${escapeHtml(
+          Math.round((ai.visionSeverity.confidence || 0) * 100)
+        )}% confidence)</div>
+            <div class="muted-text" style="margin-top:0.25rem">${escapeHtml(ai.visionSeverity.reason)}</div>
+            ${vHaz}
+          </div>
+        `);
+      }
+
+      const aiSectionHtml =
+        aiControls.length || aiCards.length
+          ? `<div id="detail-ai-panel" style="margin-top:1rem">
+              <h4>AI Emergency Intelligence</h4>
+              ${aiControls.length ? `<div class="action-stack" style="margin:0.45rem 0">${aiControls.join('')}</div>` : ''}
+              ${
+                aiCards.length
+                  ? `<div class="ai-insights-grid">${aiCards.join('')}</div>`
+                  : `<p class="muted-text" style="margin-top:0.35rem">No AI analysis saved for this incident yet.</p>`
+              }
+            </div>`
+          : '';
+
       const actionButtons = [];
       if (role === 'Coordinator' && inc.status === 'Prioritised') {
         actionButtons.push(
@@ -3355,6 +3790,7 @@
             <span class="detail-val">${escapeHtml(inc.description)}</span>
           </div>
           ${photosHtml}
+          ${aiSectionHtml}
           <h4 style="margin-top:0.9rem">Progress Timeline</h4>
           ${timelineHtml}
           ${
@@ -3363,6 +3799,48 @@
               : ''
           }
         `,
+      });
+
+      const runDetailAiCall = async (btnId, endpoint, loadingLabel, successTitle) => {
+        const btn = $(btnId);
+        if (!btn) return;
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          const prevLabel = btn.textContent;
+          btn.textContent = loadingLabel;
+          showFormError('#ops-modal-error', null);
+          try {
+            await apiRequest(endpoint, { method: 'POST', body: {} });
+            pushToast({ title: successTitle, body: `Updated AI insights for ${shortId(inc._id)}.`, variant: 'success' });
+            await syncAllData({ silent: true });
+            await openIncidentDetailModal(inc._id);
+          } catch (err) {
+            showFormError('#ops-modal-error', err);
+            btn.disabled = false;
+            btn.textContent = prevLabel;
+          }
+        });
+      };
+
+      runDetailAiCall('#detail-ai-triage-btn', `/api/ai/incidents/${inc._id}/triage`, 'Running Triage...', 'AI Triage Saved');
+      runDetailAiCall('#detail-ai-priority-btn', `/api/ai/incidents/${inc._id}/priority-score`, 'Scoring...', 'Priority Score Saved');
+      runDetailAiCall('#detail-ai-dup-btn', `/api/ai/incidents/${inc._id}/duplicate-check`, 'Checking...', 'Duplicate Check Complete');
+      runDetailAiCall('#detail-ai-vision-btn', `/api/ai/incidents/${inc._id}/vision-severity`, 'Analyzing Photo...', 'Vision Severity Saved');
+
+      $('#detail-ai-apply-priority')?.addEventListener('click', async () => {
+        const recommended = ai.priorityScore?.priority;
+        if (!recommended) return;
+        try {
+          await apiRequest(`/api/incidents/${inc._id}/prioritise`, {
+            method: 'PATCH',
+            body: { priority: recommended, note: `Applied AI smart priority (${recommended}, score ${ai.priorityScore.score})` },
+          });
+          pushToast({ title: 'Priority Applied', body: `Set incident priority to ${recommended}.`, variant: 'success' });
+          await syncAllData();
+          await openIncidentDetailModal(inc._id);
+        } catch (err) {
+          showFormError('#ops-modal-error', err);
+        }
       });
 
       const dispBtn = $('#detail-dispatch-btn');
@@ -3795,7 +4273,13 @@
   };
 
   const ROLE_ALLOWED_PATHS = {
-    Reporter: ['/reporter/dashboard', '/reporter/track', '/reporter/profile', '/reporter/notifications'],
+    Reporter: [
+      '/reporter/dashboard',
+      '/reporter/track',
+      '/reporter/assistant',
+      '/reporter/profile',
+      '/reporter/notifications',
+    ],
     Coordinator: [
       '/coordinator/dashboard',
       '/coordinator/incidents',
@@ -3845,6 +4329,9 @@
     const base = role.toLowerCase();
     if (section === 'Profile') return `/${base}/profile`;
     if (section === 'Notifications') return `/${base}/notifications`;
+    if (section === 'Assistant') {
+      return role === 'Reporter' ? '/reporter/assistant' : getDefaultDashboardPath(role);
+    }
     if (role === 'Coordinator') {
       if (subTab === 'teams') return '/coordinator/teams';
       if (subTab === 'assignments') return '/coordinator/assignments';
@@ -3907,10 +4394,13 @@
         isCurrent = pathname === '/reporter/track' || hash === '#tracker-section';
       } else if (linkType === 'teams') {
         isCurrent = pathname === '/coordinator/teams' || pathname === '/responder/team';
+      } else if (linkType === 'assistant') {
+        isCurrent = pathname === '/reporter/assistant';
       } else if (linkType === 'workspace') {
         isCurrent =
           pathname !== '/' &&
           pathname !== '/reporter/track' &&
+          pathname !== '/reporter/assistant' &&
           pathname !== '/coordinator/teams' &&
           pathname !== '/responder/team' &&
           !hash &&
@@ -4036,6 +4526,9 @@
     } else if (pathname === `/${userRole.toLowerCase()}/notifications`) {
       state.workspaceRole = 'Notifications';
       scrollTarget = '#role-workspace';
+    } else if (pathname === '/reporter/assistant' && userRole === 'Reporter') {
+      state.workspaceRole = 'Assistant';
+      scrollTarget = '#role-workspace';
     } else if (pathname === '/reporter/track') {
       state.workspaceRole = 'Reporter';
       scrollTarget = '#tracker-section';
@@ -4094,6 +4587,9 @@
     if (state.workspaceRole === 'Notifications') {
       renderNotificationsDesk();
     }
+    if (state.workspaceRole === 'Assistant') {
+      renderAiAssistantDesk();
+    }
 
     updateNavbarCurrentState(pathname, hash);
     if (scroll && hash && $(hash)) {
@@ -4145,8 +4641,12 @@
       link.addEventListener('click', (e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
         e.preventDefault();
-        const href = link.getAttribute('href') || '/';
-        navigateTo(href, { scroll: true });
+        if (link.dataset.routeLink === 'assistant' && !state.currentUser) {
+          toggleAiDrawer(true);
+        } else {
+          const href = link.getAttribute('href') || '/';
+          navigateTo(href, { scroll: true });
+        }
         const nav = $('#main-nav');
         if (nav.classList.contains('open')) {
           nav.classList.remove('open');
@@ -4290,10 +4790,15 @@
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && state.notifPanelOpen) {
+      if (e.key !== 'Escape') return;
+      if (state.notifPanelOpen) {
         state.notifPanelOpen = false;
         $('#notif-panel')?.classList.add('hidden');
         $('#notif-bell-btn')?.setAttribute('aria-expanded', 'false');
+      }
+      if (state.aiDrawerOpen) {
+        toggleAiDrawer(false);
+        $('#ai-chat-fab')?.focus();
       }
     });
 
@@ -4421,6 +4926,11 @@
       state.knownNotificationIds.clear();
       state.notifSeeded = false;
       state.notifPanelOpen = false;
+      state.aiChatMessages = [];
+      state.aiDraftPreview = null;
+      toggleAiDrawer(false);
+      renderAiAssistantDesk();
+      renderReporterAiPreview();
       $('#notif-panel')?.classList.add('hidden');
       $('#notif-bell-btn')?.setAttribute('aria-expanded', 'false');
       mapState.lastFlownIncidentId = null;
@@ -4487,8 +4997,12 @@
     // Incident Filter Controls
     $$('#incident-status-filters .filter-pill').forEach((pill) => {
       pill.addEventListener('click', () => {
-        $$('#incident-status-filters .filter-pill').forEach((p) => p.classList.remove('active'));
+        $$('#incident-status-filters .filter-pill').forEach((p) => {
+          p.classList.remove('active');
+          p.setAttribute('aria-pressed', 'false');
+        });
         pill.classList.add('active');
+        pill.setAttribute('aria-pressed', 'true');
         state.incidentFilters.status = pill.dataset.statusFilter;
         state.incidentFilters.page = 1;
         syncAllData();
@@ -4647,6 +5161,10 @@
       });
     });
 
+    $('#inc-clear-photos-btn')?.addEventListener('click', () => {
+      clearSelectedPhotos();
+    });
+
     $('#inc-images').addEventListener('change', (e) => {
       showFormError('#reporter-form-error', null);
       const picked = Array.from(e.target.files || []);
@@ -4745,6 +5263,8 @@
 
         e.target.reset();
         clearSelectedPhotos();
+        state.aiDraftPreview = null;
+        renderReporterAiPreview();
         if (mapState.pickerMarker) {
           mapState.pickerMarker.remove();
           mapState.pickerMarker = null;
@@ -5285,6 +5805,163 @@
       if (fallbackRouteBtn) {
         await calculateResponderRoute(fallbackRouteBtn.dataset.fallbackInc, { allowBaseFallback: true });
       }
+    });
+
+    // AI Draft Triage & Duplicate Pre-Check (Reporter Desk)
+    $('#ai-preview-draft-btn')?.addEventListener('click', async () => {
+      if (state.currentUser?.role !== 'Reporter') return;
+      showFormError('#reporter-form-error', null);
+      const title = $('#inc-title').value.trim();
+      const description = $('#inc-description').value.trim();
+      const category = $('#inc-category').value;
+      const address = $('#inc-address').value.trim();
+      const borough = $('#inc-borough').value;
+
+      if (title.length < 3 || description.length < 5) {
+        showFormError('#reporter-form-error', {
+          message: 'Enter an incident title and description before running AI draft analysis.',
+        });
+        return;
+      }
+
+      const btn = $('#ai-preview-draft-btn');
+      btn.disabled = true;
+      btn.textContent = 'Analyzing Draft with AI...';
+      try {
+        const payload = {
+          title,
+          description,
+          category,
+          location: { address, borough },
+        };
+        const [dupResult, triageResult] = await Promise.allSettled([
+          apiRequest('/api/ai/duplicate-preview', { method: 'POST', body: payload }),
+          apiRequest('/api/ai/triage/preview', { method: 'POST', body: payload }),
+        ]);
+
+        state.aiDraftPreview = {
+          duplicateCheck: dupResult.status === 'fulfilled' ? dupResult.value.data?.duplicateCheck : null,
+          triage: triageResult.status === 'fulfilled' ? triageResult.value.data?.triage : null,
+          triageError: triageResult.status === 'rejected' ? triageResult.reason?.message : null,
+        };
+        renderReporterAiPreview();
+      } catch (err) {
+        showFormError('#reporter-form-error', err);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'AI Analyze Draft & Check Duplicates';
+      }
+    });
+
+    // AI Emergency Safety Assistant Chat (Desk + Floating Chat Box share unified handler)
+    async function sendAiChatMessage({ message, category, errorSelector, inputEl, submitBtn, idleLabel }) {
+      if (state.currentUser?.role !== 'Reporter' || !message || message.length < 2) return;
+      showFormError(errorSelector, null);
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Thinking...';
+      }
+      try {
+        const res = await apiRequest('/api/ai/chat', {
+          method: 'POST',
+          body: { message, category: category || null },
+        });
+        if (Array.isArray(res.data?.messages)) {
+          state.aiChatMessages.push(...res.data.messages);
+        }
+        if (inputEl) inputEl.value = '';
+        renderAiAssistantDesk();
+      } catch (err) {
+        showFormError(errorSelector, err);
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = idleLabel || 'Send';
+        }
+      }
+    }
+
+    async function handleClearAiChat(errorSelector) {
+      if (state.currentUser?.role !== 'Reporter') return;
+      showFormError(errorSelector, null);
+      try {
+        await apiRequest('/api/ai/chat/history', { method: 'DELETE' });
+        state.aiChatMessages = [];
+        renderAiAssistantDesk();
+        pushToast({ title: 'Chat Cleared', body: 'AI assistant history cleared.' });
+      } catch (err) {
+        showFormError(errorSelector, err);
+      }
+    }
+
+    $('#ai-chat-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = $('#ai-chat-input');
+      await sendAiChatMessage({
+        message: input.value.trim(),
+        category: $('#ai-chat-category')?.value || '',
+        errorSelector: '#ai-chat-error',
+        inputEl: input,
+        submitBtn: $('#ai-chat-submit'),
+        idleLabel: 'Ask AI',
+      });
+    });
+
+    $('#ai-drawer-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = $('#ai-drawer-input');
+      await sendAiChatMessage({
+        message: input.value.trim(),
+        category: $('#ai-drawer-category')?.value || '',
+        errorSelector: '#ai-drawer-error',
+        inputEl: input,
+        submitBtn: $('#ai-drawer-submit'),
+        idleLabel: 'Send',
+      });
+    });
+
+    $('#ai-chat-clear-btn')?.addEventListener('click', () => handleClearAiChat('#ai-chat-error'));
+    $('#ai-drawer-clear-btn')?.addEventListener('click', () => handleClearAiChat('#ai-drawer-error'));
+
+    $('#ai-chat-fab')?.addEventListener('click', () => toggleAiDrawer());
+    $('#hero-ai-chat-btn')?.addEventListener('click', () => toggleAiDrawer(true));
+    $('#ai-drawer-close-btn')?.addEventListener('click', () => {
+      toggleAiDrawer(false);
+      $('#ai-chat-fab')?.focus();
+    });
+    $('#ai-drawer-full-btn')?.addEventListener('click', () => {
+      toggleAiDrawer(false);
+      if (state.currentUser?.role === 'Reporter') {
+        navigateTo('/reporter/assistant', { scroll: true });
+      } else if (state.currentUser) {
+        navigateTo(getDefaultDashboardPath(state.currentUser.role), { scroll: true });
+      } else {
+        navigateTo('/login?redirect=%2Freporter%2Fassistant', { scroll: false });
+      }
+    });
+
+    $$('[data-ai-quick]').forEach((chip) => {
+      chip.addEventListener('click', async () => {
+        if (!state.currentUser) {
+          toggleAiDrawer(true);
+          return;
+        }
+        if (state.currentUser.role !== 'Reporter') return;
+        const inDrawer = Boolean(chip.closest('#ai-chat-drawer'));
+        const catSel = $(inDrawer ? '#ai-drawer-category' : '#ai-chat-category');
+        const inputEl = $(inDrawer ? '#ai-drawer-input' : '#ai-chat-input');
+        const cat = chip.dataset.aiCategory || '';
+        if (catSel && cat) catSel.value = cat;
+        if (inputEl) inputEl.value = chip.dataset.aiQuick || '';
+        await sendAiChatMessage({
+          message: chip.dataset.aiQuick || '',
+          category: cat,
+          errorSelector: inDrawer ? '#ai-drawer-error' : '#ai-chat-error',
+          inputEl,
+          submitBtn: $(inDrawer ? '#ai-drawer-submit' : '#ai-chat-submit'),
+          idleLabel: inDrawer ? 'Send' : 'Ask AI',
+        });
+      });
     });
 
     // Delegated Change for Team Status dropdowns (PATCH /api/teams/:id/status)

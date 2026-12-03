@@ -117,6 +117,22 @@ const createIncident = asyncHandler(async (req, res) => {
   });
 });
 
+const sanitizeIncidentForRole = (incDoc, role) => {
+  if (!incDoc) return incDoc;
+  const obj = typeof incDoc.toJSON === 'function' ? incDoc.toJSON() : { ...incDoc };
+  if (obj.aiInsights) {
+    if (role === ROLES.REPORTER) {
+      obj.aiInsights = obj.aiInsights.visionSeverity
+        ? { visionSeverity: obj.aiInsights.visionSeverity }
+        : null;
+    } else if (role === ROLES.RESPONDER && obj.aiInsights.duplicateCheck) {
+      const { duplicateCheck, ...rest } = obj.aiInsights;
+      obj.aiInsights = rest;
+    }
+  }
+  return obj;
+};
+
 /**
  * GET /api/incidents
  * Authenticated: Role-filtered incident listing.
@@ -179,9 +195,11 @@ const getIncidents = asyncHandler(async (req, res) => {
     Incident.countDocuments(filter),
   ]);
 
+  const sanitizedIncidents = incidents.map((inc) => sanitizeIncidentForRole(inc, req.user.role));
+
   return sendSuccess(res, {
     message: 'Incidents retrieved successfully',
-    data: { incidents },
+    data: { incidents: sanitizedIncidents },
     meta: {
       page,
       limit,
@@ -220,7 +238,7 @@ const getIncidentById = asyncHandler(async (req, res) => {
 
   return sendSuccess(res, {
     message: 'Incident retrieved successfully',
-    data: { incident },
+    data: { incident: sanitizeIncidentForRole(incident, req.user.role) },
   });
 });
 

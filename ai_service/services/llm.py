@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 from dotenv import load_dotenv
 from groq import Groq
@@ -27,4 +28,5 @@ def generate_response(system_prompt: str, user_prompt: str) -> str:
         max_tokens=1200
     )
 
-    return response.choices[0].message.content.strip()
+    content = (response.choices[0].message.content or "").strip()
+    return re.sub(r"<think>[\s\S]*?</think>", "", content, flags=re.IGNORECASE).strip()
