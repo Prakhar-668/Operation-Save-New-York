@@ -1,0 +1,9 @@
+
+fastapi
+uvicorn[standard]
+python-dotenv
+groq
+pydantic
+httpx
+python-multipart
+Pillow

@@ -5,6 +5,9 @@ node_modules/
 .env
 .env.local
 .env.*.local
+.venv
+/venv
+
 
 # Logs
 logs/
@@ -22,3 +25,9 @@ dist/
 build/
 coverage/
 
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+__pycache__/
+*.py[cod]
