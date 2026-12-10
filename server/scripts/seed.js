@@ -14,7 +14,7 @@ const seed = async () => {
     process.exit(1);
   }
 
-  await connectDB(env.MONGODB_URI);
+  await connectDB(env.MONGODB_URI, { dbName: env.MONGODB_DB_NAME });
 
   try {
     let coordinator = await User.findOne({ email: 'coordinator@osny.gov' });

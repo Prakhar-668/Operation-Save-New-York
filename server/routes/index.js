@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const { createAuthRouter } = require('./authRoutes');
 const { createAiRouter } = require('./aiRoutes');
 const userRoutes = require('./userRoutes');
@@ -33,6 +34,7 @@ const createApiRouter = (env, options = {}) => {
       message: 'Operation: Save New York API is running',
       data: {
         status: 'ok',
+        database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
         timestamp: new Date().toISOString(),
       },
     });
