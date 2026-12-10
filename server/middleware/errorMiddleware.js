@@ -43,7 +43,14 @@ const errorHandler = (err, _req, res, _next) => {
     normalizedError = handleMongooseCastError(err);
   } else if (err.code === 11000) {
     normalizedError = handleDuplicateKeyError(err);
-  } else if (err.name === 'MongoServerSelectionError' || err.name === 'MongoNetworkError') {
+  } else if (
+    err.name === 'MongoServerSelectionError' ||
+    err.name === 'MongooseServerSelectionError' ||
+    err.name === 'MongoNetworkError' ||
+    err.name === 'MongoTimeoutError' ||
+    err.name === 'MongoAPIError' ||
+    err.name === 'MongoParseError'
+  ) {
     normalizedError = new AppError('Database service temporarily unavailable', 503);
   } else if (!(err instanceof AppError)) {
     const statusCode = err.statusCode || err.status || 500;

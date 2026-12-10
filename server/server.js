@@ -7,8 +7,12 @@ const { createSocketServer } = require('./config/socket');
 const startServer = async () => {
   const env = getEnv();
 
-  await connectDB(env.MONGODB_URI);
-  console.log('Connected to MongoDB');
+  await connectDB(env.MONGODB_URI, { dbName: env.MONGODB_DB_NAME });
+  console.log(
+    `Connected to ${env.IS_MONGODB_ATLAS ? 'MongoDB Atlas' : 'MongoDB'} (database: ${
+      env.MONGODB_DB_NAME || 'default'
+    })`
+  );
 
   const app = createApp(env);
   const httpServer = http.createServer(app);

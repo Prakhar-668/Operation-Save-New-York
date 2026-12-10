@@ -11,6 +11,7 @@ const TEST_PASSWORD = 'StrongTestPassword!123';
 
 process.env.NODE_ENV = 'test';
 process.env.MONGODB_URI = TEST_DB_URI;
+process.env.MONGODB_DB_NAME = '';
 process.env.SESSION_SECRET = TEST_SESSION_SECRET;
 process.env.CLIENT_URL = 'http://localhost:5173';
 process.env.GOOGLE_CLIENT_ID = '';
@@ -22,7 +23,7 @@ process.env.MAPBOX_PUBLIC_TOKEN = 'pk.test_public_mapbox_token_123';
 
 const { io: ioClient } = require('socket.io-client');
 const { getEnv } = require('../config/env');
-const { connectDB, disconnectDB } = require('../config/db');
+const { connectDB, disconnectDB, hasDatabaseNameInUri, resolveMongoConnectOptions } = require('../config/db');
 const { createApp } = require('../app');
 const { createSocketServer } = require('../config/socket');
 const { createOutboundHttpsAgent } = require('../utils/proxyAgent');
@@ -236,6 +237,7 @@ describe('Operation: Save New York Backend Integration Tests', () => {
     assert.equal(health.status, 200);
     assert.equal(health.body.success, true);
     assert.equal(health.body.data.status, 'ok');
+    assert.equal(health.body.data.database, 'connected');
 
     const rootPage = await client.request('/');
     assert.equal(rootPage.status, 200);
@@ -1757,6 +1759,40 @@ describe('Operation: Save New York Backend Integration Tests', () => {
       assert.ok(dup.bestMatch.similarity >= 85);
     } finally {
       proc.kill();
+    }
+  });
+
+  it('validates MongoDB Atlas SRV configuration, rejects placeholders, and resolves default dbName', () => {
+    assert.equal(
+      hasDatabaseNameInUri('mongodb+srv://user:pass@cluster0.abcde.mongodb.net/?retryWrites=true&w=majority'),
+      false
+    );
+    assert.equal(
+      hasDatabaseNameInUri('mongodb+srv://user:pass@cluster0.abcde.mongodb.net/operation_save_new_york?retryWrites=true'),
+      true
+    );
+
+    const atlasOptsWithoutDb = resolveMongoConnectOptions(
+      'mongodb+srv://user:pass@cluster0.abcde.mongodb.net/?retryWrites=true'
+    );
+    assert.equal(atlasOptsWithoutDb.dbName, 'operation_save_new_york');
+
+    const explicitUriOpts = resolveMongoConnectOptions(TEST_DB_URI);
+    assert.equal(explicitUriOpts.dbName, undefined);
+
+    const prevUri = process.env.MONGODB_URI;
+    try {
+      process.env.MONGODB_URI = 'mongodb+srv://<ATLAS_DB_USERNAME>:<ATLAS_DB_PASSWORD>@<ATLAS_CLUSTER_HOST>/operation_save_new_york';
+      assert.throws(() => getEnv(), /unfilled template placeholders/i);
+
+      process.env.MONGODB_URI = 'https://not-mongo.example.com/db';
+      assert.throws(() => getEnv(), /Invalid MONGODB_URI/i);
+
+      process.env.MONGODB_URI = 'mongodb+srv://atlasUser:atlasPass@cluster0.abcde.mongodb.net/operation_save_new_york?retryWrites=true&w=majority';
+      const atlasEnv = getEnv();
+      assert.equal(atlasEnv.IS_MONGODB_ATLAS, true);
+    } finally {
+      process.env.MONGODB_URI = prevUri;
     }
   });
 });

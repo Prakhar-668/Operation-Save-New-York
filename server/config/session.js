@@ -16,8 +16,15 @@ const createSessionMiddleware = (env) => {
 
   if (mongoose.connection.readyState === 1) {
     storeOptions.client = mongoose.connection.getClient();
+    const activeDbName = mongoose.connection.name || env.MONGODB_DB_NAME;
+    if (activeDbName) {
+      storeOptions.dbName = activeDbName;
+    }
   } else {
     storeOptions.mongoUrl = env.MONGODB_URI;
+    if (env.MONGODB_DB_NAME) {
+      storeOptions.dbName = env.MONGODB_DB_NAME;
+    }
   }
 
   const store = MongoStore.create(storeOptions);

@@ -1,4 +1,7 @@
 {
+  "engines": {
+    "node": "24.18.0"
+  },
   "name": "operation-save-new-york-server",
   "version": "1.0.0",
   "description": "Backend API for Operation: Save New York - Emergency Incident Reporting, Prioritisation & Response Coordination Platform",

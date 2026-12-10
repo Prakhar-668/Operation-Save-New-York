@@ -24,7 +24,8 @@ const parseClientOrigins = (rawOrigins, port) => {
 const getEnv = () => {
   const nodeEnv = process.env.NODE_ENV || 'development';
   const port = Number.parseInt(process.env.PORT, 10) || 5000;
-  const mongoUri = process.env.MONGODB_URI;
+  const mongoUri = (process.env.MONGODB_URI || '').trim();
+  const mongoDbName = (process.env.MONGODB_DB_NAME || '').trim();
   const sessionSecret = process.env.SESSION_SECRET;
   const sessionMaxAgeMs = Number.parseInt(process.env.SESSION_MAX_AGE_MS, 10) || 24 * 60 * 60 * 1000;
   const { primaryUrl: primaryClientUrl, origins: clientOrigins } = parseClientOrigins(
@@ -34,6 +35,18 @@ const getEnv = () => {
 
   if (!mongoUri) {
     throw new Error('Missing required environment variable: MONGODB_URI');
+  }
+
+  if (!/^mongodb(\+srv)?:\/\//i.test(mongoUri)) {
+    throw new Error(
+      'Invalid MONGODB_URI: must begin with "mongodb://" or "mongodb+srv://" for MongoDB Atlas.'
+    );
+  }
+
+  if (/<[^>]+>|replace_with_/i.test(mongoUri)) {
+    throw new Error(
+      'MONGODB_URI contains unfilled template placeholders. Replace the private Atlas username, password, and cluster host in server/.env.'
+    );
   }
 
   if (!sessionSecret) {
@@ -65,6 +78,8 @@ const getEnv = () => {
     IS_PRODUCTION: nodeEnv === 'production',
     PORT: port,
     MONGODB_URI: mongoUri,
+    MONGODB_DB_NAME: mongoDbName || undefined,
+    IS_MONGODB_ATLAS: mongoUri.toLowerCase().startsWith('mongodb+srv://'),
     SESSION_SECRET: sessionSecret,
     SESSION_MAX_AGE_MS: sessionMaxAgeMs,
     CLIENT_ORIGINS: clientOrigins,
