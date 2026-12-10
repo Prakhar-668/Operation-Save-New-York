@@ -1,0 +1,17 @@
+{
+  "name": "operation-save-new-york",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Operation: Save New York — Unified Emergency Incident Reporting, Dispatch & AI Response Platform",
+  "scripts": {
+    "postinstall": "npm --prefix server install --no-audit --no-fund",
+    "build": "npm --prefix server install --omit=dev --no-audit --no-fund",
+    "start": "npm --prefix server start",
+    "dev": "npm --prefix server run dev",
+    "seed": "npm --prefix server run seed",
+    "test": "npm --prefix server test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

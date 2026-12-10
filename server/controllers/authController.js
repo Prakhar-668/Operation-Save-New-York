@@ -16,6 +16,55 @@ const {
 } = require('../utils/routePaths');
 const { disconnectUserSockets } = require('../config/socket');
 
+const isLoopbackUrl = (rawUrl) => {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
+};
+
+const getSafeRequestHostOrigin = (req, env) => {
+  const trustProxyEnabled = Boolean(req.app?.get('trust proxy'));
+  const rawHost = String((trustProxyEnabled && req.get('x-forwarded-host')) || req.get('host') || '')
+    .split(',')[0]
+    .trim();
+  if (!rawHost || !/^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)) {
+    return '';
+  }
+  const hostname = rawHost.split(':')[0].toLowerCase();
+  if (hostname === 'localhost' || hostname === '127.0.0.1') {
+    return '';
+  }
+  const protoHeader = String(
+    (trustProxyEnabled && req.get('x-forwarded-proto')) || req.protocol || 'https'
+  )
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const scheme = protoHeader === 'http' ? 'http' : 'https';
+  const origin = `${scheme}://${rawHost}`;
+  const isTrustedRenderOrigin = scheme === 'https' && hostname.endsWith('.onrender.com');
+  const isConfiguredOrigin = Array.isArray(env.CLIENT_ORIGINS) && env.CLIENT_ORIGINS.includes(origin);
+  return isTrustedRenderOrigin || isConfiguredOrigin ? origin : '';
+};
+
+const resolvePublicClientBase = (req, env) => {
+  if (env.PRIMARY_CLIENT_URL && !isLoopbackUrl(env.PRIMARY_CLIENT_URL)) {
+    return env.PRIMARY_CLIENT_URL;
+  }
+  return getSafeRequestHostOrigin(req, env) || '';
+};
+
+const resolveGoogleCallbackUrl = (req, env) => {
+  if (env.GOOGLE_CALLBACK_URL && !isLoopbackUrl(env.GOOGLE_CALLBACK_URL)) {
+    return env.GOOGLE_CALLBACK_URL;
+  }
+  const hostOrigin = getSafeRequestHostOrigin(req, env);
+  return hostOrigin ? `${hostOrigin}/api/auth/google/callback` : env.GOOGLE_CALLBACK_URL;
+};
+
 const establishRegeneratedSession = (req, res, user, env) =>
   new Promise((resolve, reject) => {
     req.session.regenerate((regenErr) => {
@@ -122,6 +171,7 @@ const createAuthController = (env) => {
     return passport.authenticate('google', {
       scope: ['profile', 'email'],
       prompt: 'select_account',
+      callbackURL: resolveGoogleCallbackUrl(req, env),
     })(req, res, next);
   };
 
@@ -148,7 +198,12 @@ const createAuthController = (env) => {
       return next(new AppError('Google OAuth is not configured on this server.', 503));
     }
 
-    passport.authenticate('google', async (err, user, info) => {
+    const clientBase = resolvePublicClientBase(req, env);
+
+    passport.authenticate(
+      'google',
+      { callbackURL: resolveGoogleCallbackUrl(req, env) },
+      async (err, user, info) => {
       if (err) {
         console.error('[Google OAuth Callback Error]', err.message, err.oauthError || '');
         const detail = extractOAuthErrorDetail(err);
@@ -157,13 +212,13 @@ const createAuthController = (env) => {
             ? `Google Sign-In failed (${detail}). Check internet/proxy connectivity and Google OAuth credentials.`
             : detail;
         return res.redirect(
-          `${env.PRIMARY_CLIENT_URL}/login?error=${encodeURIComponent(friendlyMessage)}`
+          `${clientBase}/login?error=${encodeURIComponent(friendlyMessage)}`
         );
       }
 
       if (!user) {
         const reason = encodeURIComponent(info?.message || 'Google authentication failed');
-        return res.redirect(`${env.PRIMARY_CLIENT_URL}/login?error=${reason}`);
+        return res.redirect(`${clientBase}/login?error=${reason}`);
       }
 
       const savedReturnTo = req.session?.oauthReturnTo;
@@ -171,7 +226,7 @@ const createAuthController = (env) => {
       try {
         await establishRegeneratedSession(req, res, user, env);
         const safePath = resolveAuthorizedRedirect(savedReturnTo, user.role);
-        return res.redirect(`${env.PRIMARY_CLIENT_URL}${safePath}`);
+        return res.redirect(`${clientBase}${safePath}`);
       } catch (sessionErr) {
         return next(sessionErr);
       }

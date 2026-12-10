@@ -1795,4 +1795,63 @@ describe('Operation: Save New York Backend Integration Tests', () => {
       process.env.MONGODB_URI = prevUri;
     }
   });
+
+  it('prefers RENDER_EXTERNAL_URL and forwarded production host over stale localhost OAuth callback settings', async () => {
+    const prevRender = process.env.RENDER_EXTERNAL_URL;
+    const prevCallback = process.env.GOOGLE_CALLBACK_URL;
+    const prevClient = process.env.CLIENT_URL;
+    try {
+      process.env.RENDER_EXTERNAL_URL = 'https://operation-save-new-york-xokg.onrender.com/';
+      process.env.GOOGLE_CALLBACK_URL = 'http://localhost:5000/api/auth/google/callback';
+      process.env.CLIENT_URL = 'http://localhost:5000';
+      const renderEnv = getEnv();
+      assert.equal(renderEnv.PRIMARY_CLIENT_URL, 'https://operation-save-new-york-xokg.onrender.com');
+      assert.equal(
+        renderEnv.GOOGLE_CALLBACK_URL,
+        'https://operation-save-new-york-xokg.onrender.com/api/auth/google/callback'
+      );
+      assert.ok(renderEnv.CLIENT_ORIGINS.includes('https://operation-save-new-york-xokg.onrender.com'));
+
+      // Even without RENDER_EXTERNAL_URL, a hosted request with X-Forwarded headers overrides stale localhost callbackURL
+      delete process.env.RENDER_EXTERNAL_URL;
+      const staleEnv = getEnv();
+      const hostedApp = createApp({
+        ...staleEnv,
+        IS_HOSTED: true,
+        IS_GOOGLE_OAUTH_CONFIGURED: true,
+        GOOGLE_CLIENT_ID: 'hosted-client-id',
+        GOOGLE_CLIENT_SECRET: 'hosted-client-secret',
+        GOOGLE_CALLBACK_URL: 'http://localhost:5000/api/auth/google/callback',
+        PRIMARY_CLIENT_URL: 'http://localhost:5000',
+      });
+      const hostedSrv = hostedApp.listen(0);
+      await new Promise((resolve) => hostedSrv.once('listening', resolve));
+      try {
+        const res = await fetch(`http://127.0.0.1:${hostedSrv.address().port}/api/auth/google`, {
+          redirect: 'manual',
+          headers: {
+            'x-forwarded-host': 'operation-save-new-york-xokg.onrender.com',
+            'x-forwarded-proto': 'https',
+          },
+        });
+        assert.equal(res.status, 302);
+        const location = res.headers.get('location') || '';
+        assert.ok(
+          location.includes(
+            encodeURIComponent('https://operation-save-new-york-xokg.onrender.com/api/auth/google/callback')
+          ),
+          `Expected hosted redirect_uri, got ${location}`
+        );
+      } finally {
+        await new Promise((resolve) => hostedSrv.close(resolve));
+      }
+    } finally {
+      if (prevRender === undefined) delete process.env.RENDER_EXTERNAL_URL;
+      else process.env.RENDER_EXTERNAL_URL = prevRender;
+      if (prevCallback === undefined) delete process.env.GOOGLE_CALLBACK_URL;
+      else process.env.GOOGLE_CALLBACK_URL = prevCallback;
+      if (prevClient === undefined) delete process.env.CLIENT_URL;
+      else process.env.CLIENT_URL = prevClient;
+    }
+  });
 });

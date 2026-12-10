@@ -22,7 +22,7 @@ const createApp = (env, options = {}) => {
 
   app.locals.env = env;
   app.disable('x-powered-by');
-  if (env.IS_PRODUCTION) {
+  if (env.IS_PRODUCTION || env.IS_HOSTED) {
     app.set('trust proxy', 1);
   }
 
