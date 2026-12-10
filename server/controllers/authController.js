@@ -43,7 +43,11 @@ const getSafeRequestHostOrigin = (req, env) => {
     .split(',')[0]
     .trim()
     .toLowerCase();
-  const scheme = protoHeader === 'http' ? 'http' : 'https';
+  const scheme = hostname.endsWith('.onrender.com')
+    ? 'https'
+    : protoHeader === 'http'
+    ? 'http'
+    : 'https';
   const origin = `${scheme}://${rawHost}`;
   const isTrustedRenderOrigin = scheme === 'https' && hostname.endsWith('.onrender.com');
   const isConfiguredOrigin = Array.isArray(env.CLIENT_ORIGINS) && env.CLIENT_ORIGINS.includes(origin);
